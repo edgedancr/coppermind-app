@@ -1,7 +1,7 @@
 // The screens. Reading only: nothing here writes to GitHub.
 "use strict";
 (() => {
-  const VERSION = "0.2.1";
+  const VERSION = "0.2.2";
   const PREVIEW = !!document.querySelector('meta[name="cm-preview"]'); // Nicrosil's mobile preview on the desktop
   if (PREVIEW) window.addEventListener("message", (e) => { if (e.source === window.parent && e.data === "cm-reload") location.reload(); }); // Nicrosil's Reload keeps the page you're on
   const $ = (id) => document.getElementById(id);

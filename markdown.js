@@ -35,6 +35,12 @@ const MD = (() => {
     return { fm, body: text.slice(m[0].length) };
   }
 
+  /** The raw property block (kept untouched when a note is edited) and the raw body after it. */
+  function parts(raw) {
+    const m = /^(\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$))/.exec(raw);
+    return m ? { head: m[1], body: raw.slice(m[1].length) } : { head: "", body: raw };
+  }
+
   /** "Page#Heading|shown" -> its parts. */
   function link(raw) {
     const bar = raw.indexOf("|");
@@ -137,5 +143,5 @@ const MD = (() => {
     return { frag, notes: list };
   }
   const inline = (s) => { notes = null; return clean(md.parseInline(s)); };
-  return { split, link, links, key, plain, render, inline, esc };
+  return { split, parts, link, links, key, plain, render, inline, esc };
 })();

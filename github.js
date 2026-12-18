@@ -28,7 +28,8 @@ const Store = (() => {
 })();
 
 const GitHub = (() => {
-  const API = "https://api.github.com";
+  // In Nicrosil's mobile preview the page carries <meta name="cm-preview">, and "GitHub" is a stand-in on this computer that reads the vault.
+  const API = document.querySelector('meta[name="cm-preview"]') ? location.origin + "/gh" : "https://api.github.com";
   // What is kept on the phone. Everything else in the vault is fetched when a link to it is opened.
   const KEEP = [/^Wiki\//, /^Perspectives\//, /^Sources\/Source Cards\//, /^The Tinmind\//, /^SCHEMAS\//, /^_dashboard\.md$/];
   const HIDE = [/^Ingestion\/Raw\//, /^Ingestion\/\.selected\//, /(^|\/)\.[^/]+/]; // never listed, linked or fetched
@@ -39,11 +40,13 @@ const GitHub = (() => {
   async function call(path, opts = {}) {
     let r;
     try {
-      r = await fetch(API + path, { method: opts.body ? "POST" : "GET", cache: "no-store", body: opts.body && JSON.stringify(opts.body),
-        headers: { Authorization: "Bearer " + cfg.key, Accept: opts.raw ? "application/vnd.github.raw+json" : "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" } });
+      r = await fetch(API + path, { method: opts.method || (opts.body ? "POST" : "GET"), cache: "no-store", body: opts.body && JSON.stringify(opts.body),
+        headers: { ...(opts.body ? { "Content-Type": "application/json" } : {}), Authorization: "Bearer " + cfg.key, Accept: opts.raw ? "application/vnd.github.raw+json" : "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" } });
     } catch (e) { throw new Trouble("offline", "Can't reach GitHub. Pages already on this phone still work."); }
     if (r.ok) return opts.raw ? r.arrayBuffer() : r.json();
     if (r.status === 401) throw new Trouble("key", "GitHub didn't accept the key. It may have expired, or been copied incompletely.");
+    if (opts.write && (r.status === 403 || r.status === 404)) throw new Trouble("readonly", "This key can only read. Make a new key with Contents set to Read and write, then enter it under More.");
+    if (opts.write && (r.status === 409 || r.status === 422)) throw new Trouble("conflict", "This note changed on GitHub after you opened it.");
     if (r.status === 403 || r.status === 429) {
       if (r.headers.get("x-ratelimit-remaining") === "0" || r.status === 429) throw new Trouble("limit", "GitHub's hourly limit was reached. Try again later.");
       throw new Trouble("key", "This key isn't allowed to read that repository's contents.");
@@ -112,5 +115,21 @@ const GitHub = (() => {
     if (!b) { b = await bytes(f.sha); await Store.putBlob(f.sha, b).catch(() => {}); }
     return new Blob([b], { type: mime(f.path) });
   }
-  return { use: (c) => { cfg = c; }, sync, file };
+  const enc = new TextEncoder(), dec = new TextDecoder();
+  const b64 = (text) => { const u = enc.encode(text); let s = ""; for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode(...u.subarray(i, i + 8192)); return btoa(s); };
+  const unb64 = (b) => { const s = atob(b.replace(/\s/g, "")), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return dec.decode(u); };
+  const route = (path) => `${repoPath()}/contents/${path.split("/").map(encodeURIComponent).join("/")}`;
+  /** Saves one note as a commit. `sha` is the version being replaced; leave it out to create a new note. */
+  async function put(path, text, sha, message) {
+    const branch = await Store.meta("branch");
+    const r = await call(route(path), { method: "PUT", write: true, body: { message, content: b64(text), ...(sha ? { sha } : {}), ...(branch ? { branch } : {}) } });
+    return r.content.sha;
+  }
+  /** The note as it is on GitHub right now. */
+  async function current(path) {
+    const branch = await Store.meta("branch");
+    try { const r = await call(route(path) + (branch ? "?ref=" + encodeURIComponent(branch) : "")); return { sha: r.sha, text: unb64(r.content || "") }; }
+    catch (e) { if (e.kind === "repo") return null; throw e; }
+  }
+  return { use: (c) => { cfg = c; }, sync, file, put, current };
 })();

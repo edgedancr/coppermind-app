@@ -1,7 +1,9 @@
 // The screens. Reading only: nothing here writes to GitHub.
 "use strict";
 (() => {
-  const VERSION = "0.1.0";
+  const VERSION = "0.2.1";
+  const PREVIEW = !!document.querySelector('meta[name="cm-preview"]'); // Nicrosil's mobile preview on the desktop
+  if (PREVIEW) window.addEventListener("message", (e) => { if (e.source === window.parent && e.data === "cm-reload") location.reload(); }); // Nicrosil's Reload keeps the page you're on
   const $ = (id) => document.getElementById(id);
   const bar = $("bar"), main = $("main"), tabs = $("tabs"), sheet = $("sheet"), toastEl = $("toast");
 
@@ -18,7 +20,7 @@
   }
   const ICONS = {
     back: "M15 5l-7 7 7 7", more: "M5 12h.01M12 12h.01M19 12h.01", search: "M11 4a7 7 0 100 14 7 7 0 000-14zM16 16l4.5 4.5",
-    gear: "M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4", notes: "M6 3h9l4 4v14H6zM9 11h7M9 15h7", sync: "M19 8a8 8 0 00-14-1M5 3v4h4M5 16a8 8 0 0014 1M19 21v-4h-4", right: "M9 5l7 7-7 7", close: "M6 6l12 12M18 6L6 18",
+    gear: "M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4", notes: "M6 3h9l4 4v14H6zM9 11h7M9 15h7", sync: "M19 8a8 8 0 00-14-1M5 3v4h4M5 16a8 8 0 0014 1M19 21v-4h-4", right: "M9 5l7 7-7 7", close: "M6 6l12 12M18 6L6 18", edit: "M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4",
   };
   const LOGO = "M -161.19707,-1.8874443 V -79.964444 c 22.166,18.637 46.922,37.621 46.922,37.621 l 22.132996,-22.167 c 0,0 -40.038996,-25.523 -69.054996,-46.888996 v -143.076 l 279.99996,395.104 -10.77,-47.203004 -307.69096,-452.796996 v 212.379 c -21.332,-25.804 -50.807,-66.68 -53.221,-69.965 1.504,3.705 25.49,61.466 53.221,98.776 v 82.970996 l -83.637,-72.412996 v 33.812996 l 83.637,73.28499966 V 140.62856 H 3.4179256 L -43.020074,100.41856 -161.19707,-1.8874443 z m 0,102.3070043 V 33.147556 l 76.743996,67.272004 h -76.743996 z";
   const NS = "http://www.w3.org/2000/svg";
@@ -55,7 +57,7 @@
     V.tree = tree || rows.map((r) => ({ path: r.path, sha: r.sha })); V.head = head; V.checked = checked || 0;
     for (const r of rows) {
       const { fm, body } = MD.split(r.text);
-      V.pages.set(r.path, { path: r.path, sha: r.sha, name: base(r.path), fm, body, kind: kindOf(r.path) });
+      V.pages.set(r.path, { path: r.path, sha: r.sha, name: base(r.path), fm, body, kind: kindOf(r.path), raw: isTin(r.path) ? r.text : null });
     }
     for (const f of V.tree) {
       const file = f.path.split("/").pop(), k = file.replace(/\.md$/i, "").toLowerCase();
@@ -104,7 +106,11 @@
     scrolls.set(at, scrollY); at++;
     history.pushState({ at }, "", url); show();
   }
-  addEventListener("popstate", (e) => { scrolls.set(at, scrollY); at = e.state ? e.state.at : 0; closeSheet(); show(scrolls.get(at) || 0); });
+  let swallow = false;
+  addEventListener("popstate", (e) => {
+    if (swallow) { swallow = false; return; }
+    if (Editor.isOpen()) { swallow = true; history.go(1); toast("Tap Close to leave the editor"); return; } // a back swipe must not lose an edit
+    scrolls.set(at, scrollY); at = e.state ? e.state.at : 0; closeSheet(); show(scrolls.get(at) || 0); });
   document.addEventListener("click", (e) => {
     const a = e.target.closest("a[href^='#/']");
     if (a) { e.preventDefault(); closeSheet(); go(a.getAttribute("href")); return; }
@@ -226,6 +232,7 @@
     main.append(h("h1", { class: "grad" }, title), h("p", { class: "lead" }, c.fm.semester || ""));
     const notes = under(dir), groups = new Map();
     for (const n of notes) { const g = n.path.slice(dir.length + 1).split("/").slice(0, -1).join(" › "); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(n); }
+    main.append(h("button", { class: "btn main", onclick: () => newNote(c) }, "New class note"));
     if (c.body.trim()) main.append(h("details", { class: "fold" }, h("summary", {}, "Course page"), body(c)));
     const sort = (a, b) => { const x = noteDate(a.name), y = noteDate(b.name); return x && y ? y - x || byTitle(a, b) : x ? 1 : y ? -1 : byTitle(a, b); };
     for (const g of [...groups.keys()].sort(collate)) main.append(label(g || "Notes"), h("div", { class: "rows" }, groups.get(g).sort(sort).map((n) => {
@@ -275,13 +282,14 @@
     if (!pg) return other(path);
     shown = { notes: [], path };
     const tinny = isTin(path), draft = pg.fm.status === "draft";
-    drawBar(pg.name, h("button", { class: "ib", "aria-label": "Page options", onclick: () => options(pg) }, icon("more")));
+    drawBar(pg.name, h("span", { class: "ibs" }, tinny && h("button", { class: "ib", "aria-label": "Edit this note", onclick: () => edit(path) }, icon("edit")), h("button", { class: "ib", "aria-label": "Page options", onclick: () => options(pg) }, icon("more"))));
     const d = tinny && noteDate(pg.name);
     const meta = tinny ? [pg.fm.course || "Notebook", d ? d.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" }) : pg.fm.semester]
       : [ONE[pg.kind] || pg.kind, draft ? "Draft" : pg.fm.status === "verified" ? `Verified ${day(pg.fm.verified_on)}` : ""];
     main.append(h("h1", { class: "grad" + (draft ? " dull" : "") }, pg.name), h("p", { class: "meta" + (draft ? " is-draft" : "") }, meta.filter(Boolean).join(" · ")));
     const ch = arr(pg.fm.changes_since_verified);
     if (draft && ch.length) { const box = h("div", { class: "co co-changes" }, h("div", { class: "co-t" }, "Changed since you verified it"), h("ul", {}, ch.map((c) => h("li", {}, MD.inline(c))))); wire(box, path); main.append(box); }
+    if (edits[path] && edits[path].state !== "draft") main.append(h("div", { class: "co co-changes" }, h("div", { class: "co-t" }, edits[path].state === "conflict" ? "Your edit hasn't been saved" : "Waiting to send"), h("p", {}, edits[path].state === "conflict" ? "This note changed on GitHub too." : "Your edit is saved on this phone and goes to GitHub when it can."), h("button", { class: "btn", onclick: () => edit(path) }, edits[path].state === "conflict" ? "Review" : "Open your edit")));
     if (pg.fm.transcription === "draft") main.append(h("div", { class: "co co-changes" }, h("div", { class: "co-t" }, "Transcription not checked yet")));
     if (pg.kind === "Source Cards") main.append(h("p", { class: "meta" }, pg.fm.reliability && pg.fm.credibility ? `Rated ${pg.fm.reliability}-${pg.fm.credibility}` : "Not rated yet"));
     main.append(body(pg));
@@ -331,6 +339,7 @@
   /* ---------- sheets ---------- */
   function openSheet(...kids) {
     const last = document.activeElement;
+    if (Editor.isOpen() && last && last.blur) last.blur(); // lowers the keyboard so the sheet isn't hidden behind it
     sheet.replaceChildren(h("div", { class: "shade", onclick: closeSheet }), h("div", { class: "sheet", role: "dialog", "aria-modal": "true", tabindex: "-1" }, h("button", { class: "ib x", "aria-label": "Close", onclick: closeSheet }, icon("close")), ...kids));
     sheet.hidden = false; sheet.querySelector(".sheet").focus(); sheet._last = last;
   }
@@ -344,7 +353,7 @@
   function options(pg) {
     const props = Object.entries(pg.fm).filter(([k, v]) => arr(v).length && !TYPED.includes(k));
     const ask = `Read _AGENTS.md first, then answer from the Coppermind. ${isTin(pg.path) ? "This is about the Tinmind: you may read the note" : "My question is about the page"} "${pg.path}". `;
-    openSheet(h("h2", { class: "lab" }, "This page"),
+    openSheet(h("h2", { class: "lab" }, "This page"), isTin(pg.path) ? h("button", { class: "btn", onclick: () => { closeSheet(); edit(pg.path); } }, "Edit this note") : "",
       h("a", { class: "btn main", target: "_blank", rel: "noopener", href: `https://claude.ai/code/new?repo=${encodeURIComponent(cfg.repo).replace("%2F", "/")}&mode=plan&q=${encodeURIComponent(ask)}` }, "Ask Claude about it"),
       h("p", { class: "lead" }, "Opens Claude with this page named and your repository picked. You finish the question."),
       props.length ? h("details", { class: "fold" }, h("summary", {}, "Properties"), h("dl", {}, props.map(([k, v]) => [h("dt", {}, k.replace(/_/g, " ")), h("dd", {}, arr(v).map(MD.plain).join(", "))]))) : "");
@@ -398,14 +407,127 @@
     const size = localStorage.getItem("cm-size") || "m";
     main.append(h("h1", { class: "grad" }, "More"), label("Syncing"),
       h("p", { class: "lead" }, V.head ? `The last push to GitHub was ${moment(V.head.when)}. Anything done on a desktop since then isn't here until that desktop pushes.` : "Nothing has been synced yet."), stamp(),
+      queuedCount() ? h("div", { class: "co co-changes" }, h("div", { class: "co-t" }, `${plural(queuedCount(), "edit")} waiting to send`), h("button", { class: "btn", onclick: () => flush(true) }, "Send now")) : "",
+      h("p", { class: "lead" }, "Reading needs a key with Contents set to Read-only. Editing Tinmind notes needs Read and write."),
       label("Text size"), h("div", { class: "seg" }, [["s", "Small"], ["m", "Medium"], ["l", "Large"]].map(([k, t]) => h("button", { class: k === size ? "on" : "", "aria-pressed": String(k === size), onclick: () => { localStorage.setItem("cm-size", k); sizes(); show(scrollY); } }, t))),
       label("Rules"), h("div", { class: "rows" }, [...V.pages.values()].filter((p) => p.kind === "SCHEMAS").sort(byTitle).map((p) => pageRow(p, p.fm.version ? `Version ${p.fm.version}` : ""))),
-      label("This phone"), h("p", { class: "lead" }, `${V.pages.size} pages from ${cfg.repo} are kept on this phone. App version ${VERSION}, read only.`),
+      label("This phone"), h("p", { class: "lead" }, `${V.pages.size} pages from ${cfg.repo} are kept on this phone. App version ${VERSION}${PREVIEW ? " (preview on the desktop: edits stay in the preview)" : ""}.`),
       h("button", { class: "btn", onclick: () => setup(cfg.repo) }, "Change the key or repository"),
       h("button", { class: "btn bad", onclick: () => openSheet(h("h2", { class: "lab" }, "Remove everything?"), h("p", { class: "lead" }, "This erases the key and every page from this phone. Nothing on GitHub or your computers changes."), h("button", { class: "btn bad", onclick: wipe }, "Remove from this phone")) }, "Remove from this phone"));
   }
   async function wipe() { localStorage.removeItem("cm-cfg"); await Store.wipe(); closeSheet(); history.replaceState({ at: 0 }, "", "#/"); location.reload(); }
   const sizes = () => { document.documentElement.dataset.size = localStorage.getItem("cm-size") || "m"; };
+
+  /* ---------- editing (Tinmind notes only) ---------- */
+  // edits[path] = { base: sha it was started from (null for a new note), text: the note body, head: its property block, eol, state: "draft" | "queued" | "conflict", at }
+  let edits = {};
+  try { edits = JSON.parse(localStorage.getItem("cm-edits") || "{}"); } catch (e) { edits = {}; }
+  const keepEdits = () => { try { localStorage.setItem("cm-edits", JSON.stringify(edits)); } catch (e) { toast("This phone is out of room to keep your edit."); } };
+  const queuedCount = () => Object.values(edits).filter((e) => e.state !== "draft").length;
+  const eolOf = (raw) => (/\r\n/.test(raw) && !/(?<!\r)\n/.test(raw) ? "\r\n" : "\n");
+  const rawOf = (path, e) => e.head.replace(/\r?\n/g, e.eol) + e.text.replace(/\r?\n/g, e.eol);
+  const today = () => { const d = new Date(); return `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}-${String(d.getFullYear()).slice(2)}`; };
+  let sending = false;
+
+  /** Opens the editor on a note, carrying on from any unsaved edit. */
+  function edit(path, fresh) {
+    const pg = V.pages.get(path);
+    let e = edits[path];
+    if (e && e.state === "conflict") return conflict(path);
+    if (!e) {
+      if (!pg && !fresh) return missing(path);
+      const raw = pg ? pg.raw : null, pt = raw != null ? MD.parts(raw) : { head: fresh.head, body: "" };
+      e = edits[path] = { base: pg ? pg.sha : null, text: pt.body, head: pt.head, eol: raw != null ? eolOf(raw) : "\n", state: "draft", at: Date.now(), orig: pt.body };
+      if (fresh) keepEdits();
+    }
+    const startText = e.text, name = base(path);
+    let cur = e.text, ui;
+    const stash = (t) => { cur = t; e.text = t; e.at = Date.now(); if (e.state === "queued") e.state = "draft"; clearTimeout(stash.t); stash.t = setTimeout(keepEdits, 400); };
+    const leave = () => { clearTimeout(stash.t); Editor.hide(); keepEdits(); show(scrollY); };
+    const close = (t) => {
+      cur = t; e.text = t;
+      if (e.state === "draft" && t === (e.orig != null ? e.orig : startText)) { delete edits[path]; keepEdits(); return leave(); }
+      if (e.state !== "draft" && t === startText) return leave();
+      openSheet(h("h2", { class: "lab" }, "Leave without saving?"), h("p", { class: "lead" }, "Your changes stay on this phone, so you can come back to them."),
+        h("button", { class: "btn", onclick: () => { closeSheet(); leave(); } }, "Leave, keep my changes"),
+        h("button", { class: "btn bad", onclick: () => { closeSheet(); delete edits[path]; leave(); } }, "Throw my changes away"));
+    };
+    const save = async (t) => {
+      stash(t); clearTimeout(stash.t);
+      if (t === (e.orig != null ? e.orig : startText) && e.state === "draft") { delete edits[path]; keepEdits(); return leave(); }
+      e.state = "queued"; keepEdits(); ui.busy(true);
+      const r = await send(path);
+      ui.busy(false);
+      if (r === "done") { Editor.hide(); toast("Saved to GitHub"); if (location.hash.startsWith(pageUrl(path))) show(scrollY); else go(pageUrl(path)); }
+      else if (r === "conflict") { Editor.hide(); show(scrollY); conflict(path); }
+      else if (r === "offline") { Editor.hide(); toast("Saved on this phone. It will send when you're online."); if (location.hash.startsWith(pageUrl(path))) show(scrollY); else go(pageUrl(path)); }
+      else { toast(r); }
+    };
+    ui = Editor.show({ title: name, text: e.text, onChange: stash, onSave: save, onClose: close });
+  }
+
+  /** Sends one saved edit to GitHub. Returns "done", "offline", "conflict", or a message to show. */
+  async function send(path) {
+    const e = edits[path]; if (!e) return "done";
+    const message = `${e.base ? "phone edit" : "phone note"}: ${base(path)}`;
+    try {
+      const sha = await GitHub.put(path, rawOf(path, e), e.base, message);
+      const raw = rawOf(path, e), { fm, body } = MD.split(raw);
+      V.pages.set(path, { path, sha, name: base(path), fm, body, kind: kindOf(path), raw });
+      if (!V.tree.some((f) => f.path === path)) V.tree.push({ path, sha });
+      else V.tree.find((f) => f.path === path).sha = sha;
+      const k = path.split("/").pop(), key = k.replace(/\.md$/i, "").toLowerCase();
+      for (const n of new Set([key, k.toLowerCase()])) { const l = V.byName.get(n) || []; if (!l.includes(path)) { l.push(path); V.byName.set(n, l); } }
+      V.back = null;
+      await Store.put([{ path, sha, text: raw }]);
+      await Store.setMeta("tree", V.tree);
+      delete edits[path]; keepEdits(); return "done";
+    } catch (x) {
+      if (x.kind === "offline") { e.state = "queued"; keepEdits(); return "offline"; }
+      if (x.kind === "conflict") { e.state = "conflict"; keepEdits(); return "conflict"; }
+      e.state = "draft"; keepEdits();
+      return x.kind ? x.message : "Couldn't save: " + x.message;
+    }
+  }
+  /** Sends every edit that was saved while offline. */
+  async function flush(asked) {
+    if (sending || !cfg) return;
+    const todo = Object.keys(edits).filter((p) => edits[p].state === "queued");
+    if (!todo.length) return;
+    sending = true; let done = 0, bad = null;
+    for (const p of todo) { const r = await send(p); if (r === "done") done++; else if (r === "conflict") bad = bad || p; else if (r !== "offline") { if (asked) toast(r); } }
+    sending = false;
+    if (done) { toast(`${plural(done, "edit")} sent to GitHub`); if (sheet.hidden && !Editor.isOpen()) show(scrollY); }
+    if (bad && !Editor.isOpen()) conflict(bad);
+  }
+  /** The note changed on GitHub while you were editing. Nothing is overwritten without asking. */
+  async function conflict(path) {
+    const e = edits[path]; if (!e) return;
+    let theirs; try { theirs = await GitHub.current(path); } catch (x) { return toast(x.kind ? x.message : "Couldn't read the note from GitHub."); }
+    const mine = rawOf(path, e);
+    const box = h("div", {}, h("h2", { class: "lab" }, `${base(path)} changed on GitHub`),
+      h("p", { class: "lead" }, theirs ? "It was changed from another device while you were editing here. Pick which version to keep." : "It was deleted on GitHub while you were editing here."));
+    const done = async (fn) => { closeSheet(); await fn(); show(scrollY); };
+    if (theirs) box.append(h("button", { class: "btn", onclick: () => done(async () => {
+        const { fm, body } = MD.split(theirs.text); V.pages.set(path, { path, sha: theirs.sha, name: base(path), fm, body, kind: kindOf(path), raw: theirs.text }); await Store.put([{ path, sha: theirs.sha, text: theirs.text }]);
+        const f = V.tree.find((x) => x.path === path); if (f) f.sha = theirs.sha; await Store.setMeta("tree", V.tree); delete edits[path]; keepEdits(); toast("Using the GitHub version");
+      }) }, "Use the GitHub version (drop mine)"),
+      h("button", { class: "btn bad", onclick: () => done(async () => { e.base = theirs.sha; e.state = "queued"; keepEdits(); const r = await send(path); toast(r === "done" ? "Saved. Your version replaced the one on GitHub." : r === "offline" ? "Saved on this phone. It will send when you're online." : r); }) }, "Keep mine (replaces the GitHub version)"));
+    else box.append(h("button", { class: "btn", onclick: () => done(async () => { e.base = null; e.state = "queued"; keepEdits(); await send(path); }) }, "Save mine as a new note"));
+    box.append(h("button", { class: "btn", onclick: async () => { try { await navigator.clipboard.writeText(e.text); toast("Your text is copied"); } catch (x) { toast("Couldn't copy. Open your edit and copy it from there."); } } }, "Copy my text"),
+      h("button", { class: "btn", onclick: () => { closeSheet(); e.state = "draft"; keepEdits(); edit(path); } }, "Keep editing"));
+    openSheet(box);
+  }
+  /** Starts a note for today in a course, named like the course's other notes. */
+  function newNote(c) {
+    const dir = c.path.replace(/\.md$/, ""), mine = under(dir).map((n) => /^(.*?) \d\d-\d\d-\d\d\b/.exec(n.name)).filter(Boolean).map((m) => m[1]);
+    const prefix = c.fm.code || (mine.length && [...new Set(mine)].sort((a, b) => mine.filter((x) => x === b).length - mine.filter((x) => x === a).length)[0]) || c.fm.course || c.name;
+    const path = `${dir}/${prefix} ${today()}.md`;
+    if (edits[path]) return edit(path);
+    if (V.pages.has(path)) return go(pageUrl(path));
+    const q = (v) => `"${String(v).replace(/"/g, '\\"')}"`;
+    edit(path, { head: `---\ntype: course-note\ncourse: ${q(c.fm.course || c.name)}\nsemester: ${q(c.fm.semester || "")}\n---\n` });
+  }
 
   /* ---------- setup and syncing ---------- */
   let cfg = null, syncing = null;
@@ -446,7 +568,7 @@
         if (r) {
           await load();
           const typing = document.activeElement && document.activeElement.matches("input");
-          if (sheet.hidden && !typing && $("f-key") === null) show(y); // redraw in place, without losing the spot
+          if (sheet.hidden && !typing && !Editor.isOpen() && $("f-key") === null) show(y); // redraw in place, without losing the spot
           toast(r.changed ? `${plural(r.changed, "page")} updated` : "Up to date");
         } else { V.checked = Date.now(); if (asked) toast("Already up to date with GitHub"); }
       } catch (e) {
@@ -461,13 +583,15 @@
     sizes();
     if ("scrollRestoration" in history) history.scrollRestoration = "manual";
     try { cfg = JSON.parse(localStorage.getItem("cm-cfg")); } catch (e) { cfg = null; }
-    if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+    if (!cfg && PREVIEW) { cfg = { repo: "edgedancr/The-Coppermind", key: "preview" }; localStorage.setItem("cm-cfg", JSON.stringify(cfg)); }
+    if ("serviceWorker" in navigator && !PREVIEW) navigator.serviceWorker.register("sw.js").catch(() => {}); // the preview always loads fresh files
     if (!cfg) return setup();
     GitHub.use(cfg);
     await load();
     history.replaceState({ at: 0 }, "", location.hash || "#/");
-    show(); update(false);
-    document.addEventListener("visibilitychange", () => { if (!document.hidden && Date.now() - V.checked > 60000) update(false); else if (!document.hidden) restamp(); });
+    show(); update(false); flush(false);
+    document.addEventListener("visibilitychange", () => { if (document.hidden) keepEdits(); else { if (Date.now() - V.checked > 60000) update(false); else restamp(); flush(false); } });
+    addEventListener("online", () => flush(false));
   }
   start().catch((e) => { main.replaceChildren(h("p", { class: "err" }, "The app couldn't open its storage: " + e.message)); });
 })();

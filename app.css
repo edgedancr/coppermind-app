@@ -130,3 +130,20 @@ dl { margin: 0 0 12px; } dt { font-size: 13px; color: var(--mute); margin-top: 8
 .sheet .x { position: absolute; right: 4px; top: 2px; } .sheet .lab { margin: 14px 40px 14px 0; }
 #toast { position: fixed; z-index: 12; left: 50%; bottom: calc(var(--tabs) + env(safe-area-inset-bottom) + 14px); transform: translate(-50%, 8px); width: max-content; max-width: calc(100vw - 40px); padding: 10px 16px; background: var(--panel-hi); border: 1px solid var(--accent); font-size: 15px; opacity: 0; pointer-events: none; transition: opacity .18s, transform .18s; } #toast.on { opacity: 1; transform: translate(-50%, 0); }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* editing */
+.ibs { display: flex; flex: none; } .ibs .ib { width: 44px; }
+#editor { position: fixed; left: 0; right: 0; top: 0; height: 100dvh; z-index: 20; background: var(--ground); }
+.ed-in { display: flex; flex-direction: column; height: 100%; max-width: 760px; margin: 0 auto; padding-top: env(safe-area-inset-top); }
+.ed-top { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 0 max(8px, env(safe-area-inset-right)) 0 max(8px, env(safe-area-inset-left)); border-bottom: 1px solid var(--rule); }
+.ed-t { flex: 1; min-width: 0; text-align: center; font-size: 15px; color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ed-x, .ed-save { min-height: 44px; padding: 0 12px; font-size: 16px; color: var(--accent); }
+.ed-save { border: 1px solid transparent; border-image: var(--line) 1; background: var(--tint); color: var(--bright); padding: 0 16px; min-height: 36px; } .ed-save:disabled { opacity: .7; }
+#ed-text { flex: 1; width: 100%; min-height: 0; padding: 14px max(var(--pad), env(safe-area-inset-right)) 14px max(var(--pad), env(safe-area-inset-left)); background: var(--ground); border: 0; resize: none; outline: none; font: max(16px, var(--fs))/1.55 var(--sans); tab-size: 3; color: var(--ink); caret-color: var(--accent-2); -webkit-appearance: none; }
+.ed-tools { display: flex; border-top: 1px solid var(--rule); background: var(--panel); padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+.ed-tools .tb { flex: 1; min-height: 46px; font-size: 20px; color: var(--accent); } .ed-tools .tb:active { background: var(--tint); } .ed-tools .tb + .tb { border-left: 1px solid var(--rule); }
+body.editing { overflow: hidden; }
+body.editing .shade { z-index: 30; } body.editing .sheet { z-index: 31; max-height: 70dvh; }
+body.editing #toast { z-index: 40; top: calc(env(safe-area-inset-top) + 58px); bottom: auto; transform: translate(-50%, -8px); } body.editing #toast.on { transform: translate(-50%, 0); }
+/* toasts at the top, so they never cover a sheet's buttons */
+#toast { top: calc(env(safe-area-inset-top) + 58px); bottom: auto; transform: translate(-50%, -8px); } #toast.on { transform: translate(-50%, 0); }

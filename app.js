@@ -1,7 +1,7 @@
 // The screens. Reading only: nothing here writes to GitHub.
 "use strict";
 (() => {
-  const VERSION = "0.2.4";
+  const VERSION = "0.2.5";
   const PREVIEW = !!document.querySelector('meta[name="cm-preview"]'); // Nicrosil's mobile preview on the desktop
   if (PREVIEW) window.addEventListener("message", (e) => { if (e.source === window.parent && e.data === "cm-reload") location.reload(); }); // Nicrosil's Reload keeps the page you're on
   const $ = (id) => document.getElementById(id);
@@ -19,6 +19,7 @@
     return el;
   }
   const ICONS = {
+    check: "M5 12.5l4.5 4.5L19 7",
     map: "M12 3a3 3 0 100 6 3 3 0 000-6zM5 14a3 3 0 100 6 3 3 0 000-6zM19 14a3 3 0 100 6 3 3 0 000-6zM10.5 8.5l-4 6M13.5 8.5l4 6M8 17h8",
     back: "M15 5l-7 7 7 7", more: "M5 12h.01M12 12h.01M19 12h.01", search: "M11 4a7 7 0 100 14 7 7 0 000-14zM16 16l4.5 4.5",
     gear: "M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4", notes: "M6 3h9l4 4v14H6zM9 11h7M9 15h7", sync: "M19 8a8 8 0 00-14-1M5 3v4h4M5 16a8 8 0 0014 1M19 21v-4h-4", right: "M9 5l7 7-7 7", close: "M6 6l12 12M18 6L6 18", edit: "M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4",
@@ -105,6 +106,22 @@
     V.atlas = { B: A, map: null, topics: A.topics, of: (path) => { const k = A.of.has(path) ? A.of.get(path) : -1; return k >= 0 ? { name: A.topics[k].name, rank: k } : { name: "No topic yet", rank: NO }; }, has: !!tp };
     return V.atlas;
   }
+
+  /* ---------- the desktop's touches: sparks, page-type colors, a one-time entrance ---------- */
+  const KIND_COLORS = { Concepts: "#7aa2d6", Glossary: "#9ac28a", Frameworks: "#d6a76a", "Case Studies": "#d98a8a", People: "#c3a0d9", Summaries: "#8fb8b0", Prompts: "#d9cf7a", Workflows: "#8aa0b8", Guides: "#b8b08a", Analyses: "#cc9a7a", Perspectives: "#a8a8a8", "Source Cards": "#d99a62" };
+  const tileAcc = (el, kind) => { if (KIND_COLORS[kind]) el.style.setProperty("--acc", KIND_COLORS[kind]); return el; };
+  /** Copper and teal sparks drifting up the hero, as on the desktop's dashboard. Same place every time, so a redraw doesn't jump. */
+  function sparks() {
+    const box = h("span", { class: "sparks", "aria-hidden": "true" });
+    for (let i = 0; i < 14; i++) {
+      const s = h("span", { class: "spark" + (i % 3 === 1 ? " teal" : "") }), r = (n) => ((Math.sin(i * 12.9898 + n * 78.233) * 43758.5453) % 1 + 1) % 1;
+      s.style.left = (4 + r(1) * 92).toFixed(1) + "%"; s.style.setProperty("--s", (2 + r(2) * 2.5).toFixed(1) + "px"); s.style.setProperty("--d", (7 + r(3) * 6).toFixed(1) + "s"); s.style.animationDelay = (-r(4) * 12).toFixed(1) + "s";
+      box.append(s);
+    }
+    return box;
+  }
+  let introDone = false; // the home screen rises in once per launch, not on every redraw
+  const intro = () => { if (introDone) return ""; introDone = true; return " intro"; };
 
   /* ---------- the review queue (as in Nicrosil's sidebar) ---------- */
   const SORTS = { clean: "Clean", flagged: "Flagged", type: "Type", topic: "Topic", az: "A–Z" };
@@ -200,10 +217,10 @@
     all.forEach((p) => { if (ONE[p.kind] && p.kind !== "SCHEMAS") counts[p.kind] = (counts[p.kind] || 0) + 1; });
     const recent = all.filter((p) => p.fm.verified_on && p.fm.status === "verified" && p.kind !== "SCHEMAS").sort((a, b) => b.fm.verified_on.localeCompare(a.fm.verified_on) || byTitle(a, b)).slice(0, 6);
     const q = quote("_dashboard.md", "coppermind-hero");
-    main.append(h("div", { class: "hero" }, logo(), h("h1", { class: "grad" }, "The Coppermind"), q && h("p", { class: "q" }, q), stamp()),
+    main.append(h("div", { class: "hero card-hero" + intro() }, sparks(), logo(), h("h1", { class: "grad" }, "The Coppermind"), q && h("p", { class: "q" }, q), stamp()),
       h("a", { class: "find", href: "#/search" }, icon("search"), "Search the Coppermind"));
     if (d.length) main.append(h("a", { class: "panel review", href: "#/review" }, h("span", { class: "big" }, d.length), h("span", {}, h("b", {}, "Waiting for review"), h("small", {}, "Open the review queue")), icon("right")));
-    main.append(label("Browse"), V.pages.has("_topics.md") ? h("a", { class: "panel topics-link", href: "#/topics" }, icon("map"), h("span", {}, h("b", {}, "Topics"), h("small", {}, "The atlas, and every page in each topic")), icon("right")) : "", h("div", { class: "grid" }, Object.keys(counts).sort((a, b) => counts[b] - counts[a]).map((k) => h("a", { class: "tile", href: "#/browse/" + encodeURIComponent(k) }, h("span", {}, k), h("b", {}, counts[k])))));
+    main.append(label("Browse"), V.pages.has("_topics.md") ? h("a", { class: "panel topics-link", href: "#/topics" }, icon("map"), h("span", {}, h("b", {}, "Topics"), h("small", {}, "The atlas, and every page in each topic")), icon("right")) : "", h("div", { class: "grid" }, Object.keys(counts).sort((a, b) => counts[b] - counts[a]).map((k) => tileAcc(h("a", { class: "tile", href: "#/browse/" + encodeURIComponent(k) }, h("span", {}, k), h("b", {}, counts[k])), k))));
     if (recent.length) main.append(label("Recently verified"), h("div", { class: "rows" }, recent.map((p) => pageRow(p, `${ONE[p.kind]} · ${day(p.fm.verified_on)}`))));
   }
   function browse(kind) {
@@ -235,6 +252,7 @@
       h("p", { class: "lead" }, `${done.length} of ${all.length} pages verified (${pct}%)`),
       h("p", { class: "q-lab" }, "Order"), h("div", { class: "seg q-sort" }, Object.entries(SORTS).map(([k, t]) => h("button", { class: k === Q.sort ? "on" : "", "aria-pressed": String(k === Q.sort), onclick: () => { Q.sort = k; keepQ(); show(scrollY); } }, t))),
       h("label", { class: "q-auto" }, h("input", { type: "checkbox", checked: Q.auto, onchange: (e) => { Q.auto = e.target.checked; keepQ(); } }), "Open the next draft after verifying"),
+      h("label", { class: "q-auto" }, h("input", { type: "checkbox", checked: Q.fx !== false, onchange: (e) => { Q.fx = e.target.checked; keepQ(); } }), "Play the verify animation"),
       order.length ? h("a", { class: "btn main", href: pageUrl(order[0].path) }, "Open next draft") : h("p", { class: "none" }, "The queue is empty."));
     if (Q.sort === "topic" && !atlas().has) main.append(h("p", { class: "lead sm" }, "_topics.md isn't on this phone yet, so every page is under No topic yet. Tap the sync line on the Home screen."));
     if (Q.sort === "topic") main.append(h("p", { class: "lead sm" }, "Topics are worked out from the links, as on the atlas. Source cards aren't on the atlas, so they're under No topic yet."));
@@ -696,7 +714,7 @@
     const cur = (cs.find((c) => c.fm.current === "true") || { fm: {} }).fm.semester;
     const on = memory.sem && sems.includes(memory.sem) ? memory.sem : cur || sems[0];
     const q = quote("The Tinmind/Tinmind Dashboard.md", "tinmind-hero");
-    main.append(h("div", { class: "hero" }, logo(), h("h1", { class: "grad" }, "The Tinmind"), q && h("p", { class: "q" }, q), stamp()),
+    main.append(h("div", { class: "hero card-hero" + intro() }, sparks(), logo(), h("h1", { class: "grad" }, "The Tinmind"), q && h("p", { class: "q" }, q), stamp()),
       h("div", { class: "seg", role: "group", "aria-label": "Semester" }, sems.map((s) => h("button", { class: s === on ? "on" : "", "aria-pressed": String(s === on), onclick: () => { memory.sem = s; const y = scrollY; show(y); } }, s))));
     const list = cs.filter((c) => c.fm.semester === on).sort((a, b) => (+a.fm.order || 99) - (+b.fm.order || 99) || byTitle(a, b));
     main.append(h("div", { class: "rows" }, list.map((c) => {
@@ -732,6 +750,7 @@
   function body(pg) {
     const r = MD.render(pg.body), box = h("div", { class: "md" });
     box.append(r.frag); shown.notes = r.notes;
+    box.querySelectorAll(":scope > h1, :scope > h2").forEach((x) => { const w = h("div", { class: "hd hd-" + x.tagName[1] }); x.replaceWith(w); w.append(x); });
     wire(box, pg.path);
     return box;
   }
@@ -929,6 +948,34 @@
     history.replaceState({ at }, "", nxt); show(0);
   }
   function moveOn(url) { closeSheet(); history.replaceState({ at }, "", url); show(0); }
+  /**
+   * The verify animation, as on the desktop: the page is stamped with a check, bursts into copper and teal sparks and slides away,
+   * then the next draft slides in with a "Next" pill. With "Open the next draft" off only the stamp and sparks play and the page stays.
+   */
+  function playVerify(name, url, slide) {
+    closeSheet();
+    const left = queue().length, last = !left;
+    if (Q.fx === false || matchMedia("(prefers-reduced-motion: reduce)").matches) { toast(`${name} is verified`); return moveOn(url); }
+    const ov = h("div", { class: "vf-ov", "aria-hidden": "true" }, h("div", { class: "vf-ring" }), h("div", { class: "vf-badge" }, icon("check")), h("div", { class: "vf-label" }, last ? "All drafts verified" : "Verified"));
+    const cols = ["#d98a4a", "#86d2c1", "#e0a846", "#5fae9e"];
+    for (let i = 0; i < 30; i++) {
+      const ang = (i / 30) * Math.PI * 2 + (i % 3) * 0.21, d = 70 + ((i * 53) % 120), p = h("span", { class: "vf-p" });
+      p.style.setProperty("--dx", Math.round(Math.cos(ang) * d) + "px"); p.style.setProperty("--dy", Math.round(Math.sin(ang) * d) + "px");
+      p.style.setProperty("--s", 3 + (i % 4) + "px"); p.style.setProperty("--c", cols[i % 4]); p.style.animationDelay = (i % 5) * 22 + "ms";
+      ov.append(p);
+    }
+    const sr = h("p", { class: "sr", role: "status" }, `${name} is verified`); // what a screen reader hears, in place of the stamp
+    document.body.append(ov, sr);
+    if (slide) main.classList.add("vf-out");
+    setTimeout(() => {
+      ov.remove(); main.classList.remove("vf-out");
+      moveOn(url);
+      if (slide) { main.classList.add("vf-in"); setTimeout(() => main.classList.remove("vf-in"), 650); }
+      const nx = slide && url.startsWith("#/p/") ? V.pages.get(decodeURIComponent(url.slice(4).split("?")[0])) : null;
+      if (nx) { const pill = h("div", { class: "vf-next", "aria-hidden": "true" }, h("span", { class: "vf-nm" }, `Next: ${nx.name}`), h("span", {}, ` · ${left} left`)); document.body.append(pill); setTimeout(() => pill.remove(), 2200); }
+      setTimeout(() => sr.remove(), 3000);
+    }, 700);
+  }
   /** The page is in the phone's copy as GitHub now holds it. */
   async function adopt(path, raw, sha, gone) {
     V.back = null; V.atlas = null;
@@ -984,7 +1031,7 @@
         });
         const nxt = nextAfter(path);
         await adopt(path, Review.verified(pg.raw, date, card ? { rel, cred } : null), r.shas[path]);
-        toast(`${name} is verified`); moveOn(Q.auto ? nxt : pageUrl(path));
+        playVerify(name, Q.auto ? nxt : pageUrl(path), Q.auto);
       } catch (x) { err.textContent = whyNot(x); go.disabled = false; go.textContent = "Verify"; sync(); }
     }
   }

@@ -1,7 +1,7 @@
 // The screens. Reading only: nothing here writes to GitHub.
 "use strict";
 (() => {
-  const VERSION = "0.2.3";
+  const VERSION = "0.2.4";
   const PREVIEW = !!document.querySelector('meta[name="cm-preview"]'); // Nicrosil's mobile preview on the desktop
   if (PREVIEW) window.addEventListener("message", (e) => { if (e.source === window.parent && e.data === "cm-reload") location.reload(); }); // Nicrosil's Reload keeps the page you're on
   const $ = (id) => document.getElementById(id);
@@ -156,10 +156,10 @@
     const opt = new URLSearchParams(qs || "");
     main.replaceChildren(); if (mapOff) { mapOff(); mapOff = null; }
     document.body.classList.toggle("mapping", part[0] === "map");
-    const routes = { "": home, tin, course, p: page, browse, review, search, more, topics, topic, map: mapView };
+    const routes = { "": home, tin, course, p: page, browse, review, search, more, topics, topic, map: mapView, links: linkMap };
     document.body.classList.toggle("tin", part[0] === "tin" || part[0] === "course" || (part[0] === "p" && isTin(part[1] || "")));
     (routes[part[0]] || home)(part[1], opt);
-    drawTabs(part[0] === "p" ? (isTin(part[1]) ? "tin" : "") : { course: "tin", browse: "", review: "", topics: "", topic: "", map: "" }[part[0]] ?? part[0]);
+    drawTabs(part[0] === "p" ? (isTin(part[1]) ? "tin" : "") : { course: "tin", browse: "", review: "", topics: "", topic: "", map: "", links: "" }[part[0]] ?? part[0]);
     const head = opt.get("h");
     if (y != null) scrollTo(0, y);
     else if (!(head && jump(head))) scrollTo(0, 0);
@@ -511,6 +511,180 @@
     apply(); setVB(fit());
   }
 
+
+  /* ---------- Connections (Nicrosil's section on each page, and its map) ---------- */
+  const SVGNS = "http://www.w3.org/2000/svg";
+  const sv = (parent, tag, attrs, text) => { const el = document.createElementNS(SVGNS, tag); for (const k in attrs) el.setAttribute(k, attrs[k]); if (text != null) el.textContent = text; if (parent) parent.append(el); return el; };
+  const clipT = (s, n) => (s.length > n ? s.slice(0, n - 1).trimEnd() + "…" : s);
+  /** A title in at most `max` lines of about `chars` letters (Nicrosil's wrapTitle). */
+  function wrapT(name, chars, max) {
+    const lines = []; let cur = "";
+    const words = name.split(/\s+/);
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i];
+      if (cur && (cur + " " + w).length > chars) {
+        if (lines.length === max - 1) { cur = clipT(words.slice(i - cur.split(" ").length).join(" "), chars); break; }
+        lines.push(cur); cur = w;
+      } else cur = cur ? cur + " " + w : w;
+    }
+    if (cur) lines.push(clipT(cur, chars));
+    return lines.slice(0, max);
+  }
+  const connGrad = (svg, id) => { const g = sv(sv(svg, "defs", {}), "linearGradient", { id, x1: 0, y1: 0, x2: 1, y2: 1 }); sv(g, "stop", { offset: "0%", "stop-color": "#e89a5a" }); sv(g, "stop", { offset: "100%", "stop-color": "#86d2c1" }); };
+  let gradN = 0;
+  /** A page's links: out and in, with its neighbors grouped by link type (typed first, then the most-linked pages), as Nicrosil's neighbors() and linkGroups(). */
+  function linksOf(path) {
+    const B = atlas().B, out = B.links.filter((e) => e.from === path), inn = B.links.filter((e) => e.to === path), T = Atlas.LINK_TYPES;
+    const near = (list, key) => {
+      const m = new Map();
+      for (const e of list) { const id = key(e); if (!m.has(id)) m.set(id, { path: id, name: V.pages.get(id) ? V.pages.get(id).name : base(id), types: [] }); const n = m.get(id); if (!n.types.includes(e.type)) n.types.push(e.type); }
+      const typed = (n) => n.types.some((t) => t !== "see");
+      return [...m.values()].sort((a, b) => typed(b) - typed(a) || (B.linkIn.get(b.path) || 0) - (B.linkIn.get(a.path) || 0) || collate(a.name, b.name));
+    };
+    const groups = (list, dir, key) => Object.keys(T).map((t) => ({ t, label: T[t][dir], color: T[t].color, dash: T[t].dash, plain: t === "see", items: near(list.filter((e) => e.type === t), key) })).filter((g) => g.items.length);
+    return { out, inn, groups: { inn: groups(inn, "inn", (e) => e.from), out: groups(out, "out", (e) => e.to) }, nIn: new Set(inn.map((e) => e.from)).size, nOut: new Set(out.map((e) => e.to)).size };
+  }
+  const dotState = (p) => stateOf(V.pages.get(p));
+  function connections(pg) {
+    const L = linksOf(pg.path), open = localStorage.getItem("cm-conn-open") === "1", typedN = (l) => l.filter((e) => e.type !== "see").length;
+    const root = h("section", { class: "conn" + (open ? " open" : "") });
+    const chips = [];
+    if (!open) {
+      const gs = [];
+      for (const [list, dir, key] of [[L.out, "out", (e) => e.to], [L.inn, "inn", (e) => e.from]]) for (const t of Object.keys(Atlas.REL_TYPES)) { const n = new Set(list.filter((e) => e.type === t).map(key)).size; if (n) gs.push({ t, dir, n }); }
+      gs.sort((a, b) => b.n - a.n).slice(0, 2).forEach((g) => chips.push(chip(`${Atlas.LINK_TYPES[g.t][g.dir]} ${g.n}`, Atlas.LINK_TYPES[g.t].color)));
+    }
+    root.append(h("button", { class: "conn-head", "aria-expanded": String(open), onclick: () => { try { localStorage.setItem("cm-conn-open", open ? "0" : "1"); } catch (e) {} root.replaceWith(connections(pg)); } },
+      h("span", { class: "conn-chev" }), h("span", { class: "conn-title" }, "Connections"), h("span", { class: "conn-count" }, `${L.out.length} out (${typedN(L.out)} typed) · ${L.inn.length} in (${typedN(L.inn)} typed)`), chips.length ? h("span", { class: "conn-chips" }, chips) : ""));
+    if (!open) return root;
+    if (!L.out.length && !L.inn.length) { root.append(h("p", { class: "lead sm" }, "No links to or from this page yet.")); }
+    else root.append(summaryCard(pg, L));
+    const lists = h("div", { class: "conn-lists" });
+    if (Atlas.inAtlas(pg.path)) {
+      const B = atlas().B, skip = (id) => { const p = V.pages.get(id); return !p || ["summary", "guide", "prompt"].includes(String(p.fm.type || "")); };
+      const sug = Atlas.suggestLinks(pg.path, B.adj, { skip, limit: 6 });
+      lists.append(section("Two steps away, not linked yet", sug.length, sug.length ? h("div", {}, sug.map((s) => { const via = s.via.map((p) => (V.pages.get(p) || { name: base(p) }).name); return relRow(s.id, `via ${via.slice(0, 2).join(", ")}${via.length > 2 ? ` +${via.length - 2}` : ""}`); }))
+        : h("p", { class: "lead sm" }, "None: no page is linked with two of this page's neighbors without being linked with it.")));
+    }
+    if (L.out.length) lists.append(section("This page links to", L.nOut, relGroups(L.groups.out)));
+    if (L.inn.length) lists.append(section("Pointing at this page", L.nIn, relGroups(L.groups.inn)));
+    root.append(lists);
+    return root;
+  }
+  const chip = (t, c) => { const s = h("span", { class: "conn-chip" }, t); s.style.setProperty("--c", c); return s; };
+  const openLists = new Set(); // which lists are open, for this session
+  function section(title, n, body) {
+    const d = h("details", { class: "conn-list" }, h("summary", {}, h("span", {}, title), h("span", { class: "row-n" }, n)), body);
+    d.open = openLists.has(title); d.addEventListener("toggle", () => { if (d.open) openLists.add(title); else openLists.delete(title); });
+    return d;
+  }
+  function relRow(p, via) {
+    const st = dotState(p), dot = h("span", { class: "rel-dot " + (st ? "is-" + st : ""), "aria-label": STATE_LABELS[st] });
+    return h("a", { class: "rel-row", href: pageUrl(p) }, dot, h("span", { class: "rel-b" }, h("span", {}, (V.pages.get(p) || { name: base(p) }).name), via ? h("small", {}, via) : ""));
+  }
+  function relGroups(gs) {
+    return h("div", {}, gs.map((g) => {
+      const sw = h("span", { class: "rel-sw" + (g.dash ? " dashed" : "") }); sw.style.setProperty("--c", g.color);
+      const head = [sw, g.label, h("span", { class: "row-n" }, g.items.length)], rows = [...g.items].sort((a, b) => collate(a.name, b.name)).map((it) => relRow(it.path));
+      if (!g.plain) return h("div", { class: "rel-group" }, h("div", { class: "rel-head" }, head), rows);
+      const d = h("details", { class: "rel-group" }, h("summary", { class: "rel-head" }, head), rows); d.open = g.items.length <= 8; return d;
+    }));
+  }
+  /** The card in the page: the groups flowing into and out of the page's tile. Tapping it opens the full map. */
+  function summaryCard(pg, L) {
+    const id = "cg" + ++gradN, svg = sv(null, "svg", { class: "conn-svg", role: "img", "aria-label": `Summary of the links of ${pg.name}` });
+    connGrad(svg, id);
+    const layer = sv(svg, "g", {});
+    const draw = () => {
+      const W = Math.max(300, Math.round(svg.getBoundingClientRect().width) || 340), H = 92, cy = 46;
+      svg.setAttribute("viewBox", `0 0 ${W} ${H}`); layer.replaceChildren();
+      const TW = Math.min(190, Math.round(W * 0.36)), cx0 = Math.round((W - TW) / 2), cx1 = cx0 + TW;
+      for (const d of ["inn", "out"]) {
+        const gs = L.groups[d], left = d === "inn";
+        gs.forEach((g, i) => {
+          const y = 10 + (i + 0.5) * (72 / gs.length), ay = cy - 18 + (i + 0.5) * (36 / gs.length), x0 = left ? 16 : W - 16, x1 = left ? cx0 : cx1, mx = (x0 + x1) / 2;
+          const p = sv(layer, "path", { class: "mm-line", d: `M${x0},${y} C${mx},${y} ${mx},${ay} ${x1},${ay}`, "stroke-width": g.plain ? Math.min(14, 2 + g.items.length * 0.25) : 1.4 + Math.min(5, g.items.length * 0.5), "stroke-opacity": g.plain ? 0.25 : 0.85 });
+          p.style.stroke = g.color;
+        });
+      }
+      sv(layer, "rect", { class: "sm-tile", x: cx0, y: cy - 34, width: TW, height: 68, rx: 10, stroke: `url(#${id})` });
+      const shown = wrapT(pg.name, Math.floor((TW - 20) / 7.4), 2), top = cy - 8 - (shown.length - 1) * 8;
+      shown.forEach((ln, i) => sv(layer, "text", { class: "sm-name", x: W / 2, y: top + i * 16, "text-anchor": "middle" }, ln));
+      sv(layer, "text", { class: "sm-sub", x: W / 2, y: cy + 24, "text-anchor": "middle" }, `${L.nIn} in · ${L.nOut} out`);
+    };
+    requestAnimationFrame(draw); draw();
+    const chips = [];
+    for (const d of ["inn", "out"]) for (const g of L.groups[d]) if (!g.plain) chips.push(chip(`${g.label} ${g.items.length}`, g.color));
+    return h("a", { class: "conn-card", href: "#/links/" + encodeURIComponent(pg.path), "aria-label": "Open the Connections map" }, h("span", { class: "conn-open" }, "Open map"), svg, chips.length ? h("div", { class: "conn-chips" }, chips) : "");
+  }
+  /** The full Connections map: the page in the middle, pages linking in on the left, the pages it links to on the right, each group of one link type under its heading. */
+  function linkMap(path) {
+    const pg = V.pages.get(path);
+    if (!pg) return missing(path);
+    drawBar(pg.name);
+    const L = linksOf(path), hasPlain = [...L.groups.inn, ...L.groups.out].some((g) => g.plain);
+    let all = sessionStorage.getItem("cm-plain") === "1";
+    const host = h("div", { class: "mm-host" }), tg = hasPlain ? h("button", { class: "btn mm-toggle" }) : null;
+    main.append(h("h1", { class: "grad" }, pg.name), h("p", { class: "lead" }, `${L.nIn} pages link here · it links to ${L.nOut}. Tap a page to open it.`), tg || "", host,
+      h("div", { class: "mm-key" }, ["verified", "rereview", "draft"].map((s) => h("span", {}, h("span", { class: "rel-dot is-" + s }), STATE_LABELS[s].toLowerCase()))));
+    const render = () => {
+      host.replaceChildren();
+      if (tg) tg.textContent = `Plain links: ${all ? "all" : "bundled"}`;
+      const W = Math.max(320, host.clientWidth), CW = 92, GAP = 22, TW = Math.floor((W - CW - 2 * GAP) / 2), cx0 = Math.round((W - CW) / 2), cx1 = cx0 + CW, chars = Math.max(10, Math.floor((TW - 30) / 6.7));
+      const sides = {};
+      for (const d of ["inn", "out"]) {
+        let y = 14; const rows = [];
+        for (const g of L.groups[d]) {
+          if (g.plain && !all) { rows.push({ g, bundle: true, y, h: 44 }); y += 56; continue; }
+          rows.push({ g, head: true, y }); y += 18;
+          const th = g.plain ? 26 : 38, gp = g.plain ? 4 : 6;
+          for (const it of g.items) { rows.push({ g, it, y, h: th }); y += th + gp; }
+          y += 12;
+        }
+        sides[d] = { rows, h: y };
+      }
+      const H = Math.max(sides.inn.h, sides.out.h, 160) + 10, cy = H / 2;
+      const svg = sv(host, "svg", { class: "mm-svg", width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `Links of ${pg.name}` });
+      connGrad(svg, "mmg");
+      const lineLayer = sv(svg, "g", {}), lines = [];
+      for (const d of ["inn", "out"]) {
+        const S = sides[d], left = d === "inn", off = (H - 10 - S.h) / 2, tx = left ? 0 : W - TW, items = S.rows.filter((r) => !r.head);
+        items.forEach((r, k) => {
+          r.y += off;
+          const my = r.y + r.h / 2, x0 = left ? tx + TW : tx, x1 = left ? cx0 : cx1, mx = (x0 + x1) / 2, ay = cy - 30 + (k + 0.5) * (60 / items.length);
+          const w = r.bundle ? Math.min(14, 4 + r.g.items.length * 0.3) : r.g.plain ? 1 : 1.9, o = r.bundle ? 0.32 : r.g.plain ? 0.28 : 0.85;
+          const p = sv(lineLayer, "path", { class: "mm-line", d: `M${x0},${my} C${mx},${my} ${mx},${ay} ${x1},${ay}`, "stroke-width": w, "stroke-opacity": o });
+          p.style.stroke = r.g.color; lines.push({ r, p, w, o });
+        });
+        S.rows.filter((r) => r.head).forEach((r) => { r.y += off; const t = sv(svg, "text", { class: "mm-head", x: left ? tx + TW : tx, y: r.y + 12, "text-anchor": left ? "end" : "start" }, clipT(`${r.g.label} · ${r.g.items.length}`, Math.floor(TW / 6.6))); t.style.fill = r.g.plain ? "#a99a85" : r.g.color; });
+        items.forEach((r) => {
+          const a = sv(svg, "a", { class: "mm-tile" + (r.bundle ? " bundle" : ""), href: r.bundle ? "#" : pageUrl(r.it.path) });
+          const rect = sv(a, "rect", { x: tx, y: r.y, width: TW, height: r.h, rx: r.bundle ? 8 : 5 }); rect.style.stroke = r.g.color;
+          if (!r.bundle) {
+            sv(a, "rect", { x: left ? tx + TW - 4 : tx, y: r.y, width: 4, height: r.h, class: "mm-edge" }).style.fill = r.g.color;
+            const st = dotState(r.it.path);
+            sv(a, "circle", { cx: left ? tx + 11 : tx + 14, cy: r.y + r.h / 2, r: 3.2, class: "mm-dot" + (st ? " is-" + st : "") });
+            const ls = r.g.plain ? [clipT(r.it.name, chars)] : wrapT(r.it.name, chars, 2), x = left ? tx + 20 : tx + 23;
+            ls.forEach((ln, i) => sv(a, "text", { x, y: r.y + r.h / 2 + 4 + (i - (ls.length - 1) / 2) * 14, class: r.g.plain ? "small" : "" }, ln));
+          } else {
+            sv(a, "text", { x: tx + TW / 2, y: r.y + r.h / 2 - 3, "text-anchor": "middle" }, `${r.g.items.length} plain links`);
+            sv(a, "text", { x: tx + TW / 2, y: r.y + r.h / 2 + 13, "text-anchor": "middle", class: "small" }, "Tap to show");
+            a.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); all = true; try { sessionStorage.setItem("cm-plain", "1"); } catch (x) {} render(); });
+          }
+          const hot = (on) => lines.forEach((o) => { const me = o.r === r; o.p.setAttribute("stroke-opacity", on ? (me ? 1 : 0.07) : o.o); o.p.setAttribute("stroke-width", on && me ? o.w + 1.2 : o.w); });
+          a.addEventListener("pointerdown", () => hot(true)); a.addEventListener("pointerup", () => setTimeout(() => hot(false), 250)); a.addEventListener("pointercancel", () => hot(false));
+        });
+      }
+      const c = sv(svg, "g", { class: "mm-centre" });
+      sv(c, "rect", { x: cx0, y: cy - 52, width: CW, height: 104, rx: 11, stroke: "url(#mmg)" });
+      const shown = wrapT(pg.name, 12, 4);
+      shown.forEach((ln, i) => sv(c, "text", { x: cx0 + CW / 2, y: cy - 22 - (shown.length - 1) * 6 + i * 15, "text-anchor": "middle" }, ln));
+      sv(c, "text", { x: cx0 + CW / 2, y: cy + 40, "text-anchor": "middle", class: "small" }, `${L.nIn} in · ${L.nOut} out`);
+    };
+    if (tg) tg.addEventListener("click", () => { all = !all; try { sessionStorage.setItem("cm-plain", all ? "1" : "0"); } catch (x) {} render(); });
+    requestAnimationFrame(render);
+  }
+
   /* ---------- Tinmind ---------- */
   const semKey = (s) => { const m = /(Spring|Summer|Fall|Winter)\s+(\d+)/i.exec(s); return m ? +m[2] * 10 + ["spring", "summer", "fall", "winter"].indexOf(m[1].toLowerCase()) : 0; };
   const noteDate = (n) => { const m = /(\d\d)-(\d\d)-(\d\d)(?!\d)/.exec(n); return m ? new Date(2000 + +m[3], m[1] - 1, +m[2]) : null; };
@@ -603,10 +777,11 @@
     if (pg.kind === "Source Cards") main.append(h("p", { class: "meta" }, pg.fm.reliability && pg.fm.credibility ? `Rated ${pg.fm.reliability}-${pg.fm.credibility}` : "Not rated yet"));
     main.append(body(pg));
     if (pg.fm.file) { const t = resolve(pg.fm.file.replace(/^.*\[\[|\]\].*$/g, "")); if (t) main.append(h("a", { class: "btn", href: pageUrl(t) }, "Open the original")); }
+    if (Atlas.inLinks(path)) main.append(connections(pg)); // wiki pages, perspectives and source cards: the desktop's Connections
     if (draft && Review.reviewable(path)) main.append(reviewCard(pg));
     const typed = TYPED.map((k) => [k, arr(pg.fm[k]).flatMap((x) => MD.links(x))]).filter(([, l]) => l.length), back = backlinks(path);
     const n = typed.reduce((a, [, l]) => a + l.length, 0) + back.length;
-    if (n) {
+    if (n && !Atlas.inLinks(path)) {
       const box = h("details", { class: "fold" }, h("summary", {}, "Connections", h("span", { class: "row-n" }, n)));
       for (const [k, l] of typed) box.append(h("h3", {}, k.replace(/_/g, " ")), h("ul", { class: "links" }, l.map((x) => { const t = resolve(x.page, path); return h("li", {}, t ? h("a", { href: pageUrl(t, x.head) }, x.label) : h("span", { class: "dead" }, x.label)); })));
       if (back.length) box.append(h("h3", {}, "Linked from"), h("ul", { class: "links" }, back.map((b) => h("li", {}, h("a", { href: pageUrl(b.path) }, b.name)))));

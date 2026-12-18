@@ -70,8 +70,9 @@ const Atlas = (() => {
     const topics = parseTopics(topicsText);
     const ids = [...pages.keys()].filter(inAtlas).sort((a, b) => (a < b ? -1 : 1));
     const adj = new Map(ids.map((p) => [p, new Map()]));
-    const seen = new Set(), edges = [];
+    const seen = new Set(), edges = [], all = [];
     const add = (from, to, type) => {
+      all.push({ from, to, type }); // every link between wiki pages, perspectives and source cards (Connections)
       if (!adj.has(from) || !adj.has(to) || from === to) return;
       const w = type === "see" ? 1 : 2; edges.push({ from, to, type });
       adj.get(from).set(to, (adj.get(from).get(to) || 0) + w); adj.get(to).set(from, (adj.get(to).get(from) || 0) + w);
@@ -98,7 +99,8 @@ const Atlas = (() => {
     topics.forEach((t) => { t.anchors = t.anchors.map((n) => resolve(n, "_topics.md")).filter((p) => p && adj.has(p)); t.anchors.forEach((p) => anchorSet.add(p)); });
     const { topic } = assignTopics(ids, adj, topics.map((t) => t.anchors));
     const inn = new Map(ids.map((p) => [p, new Set()])); edges.forEach((e) => inn.get(e.to).add(e.from));
-    return { topics, of: topic, ids, adj, edges, anchorSet, inDeg: new Map(ids.map((p) => [p, inn.get(p).size])) };
+    const linkIn = new Map(); all.forEach((e) => linkIn.set(e.to, (linkIn.get(e.to) || 0) + 1));
+    return { topics, of: topic, ids, adj, edges, links: all, linkIn, anchorSet, inDeg: new Map(ids.map((p) => [p, inn.get(p).size])) };
   }
 
   /** A small repeatable number in [0, 1) from a string, so the layout is the same every time it is drawn. */
@@ -240,7 +242,50 @@ const Atlas = (() => {
     }
     return { groups, pos: lay.pos, pairs };
   }
+  // the link types with how each reads from each side, and "two steps away" suggestions: copied from Nicrosil (06-atlas-helpers-links.js)
+  const REL_TYPES = {
+    type_of:      { out: "Is a kind of",     inn: "Kinds of this",         color: "#b87333", dash: "" },
+    part_of:      { out: "Is part of",       inn: "Parts of this",         color: "#5fae9e", dash: "" },
+    example_of:   { out: "Is an example of", inn: "Examples of this",      color: "#e0c040", dash: "" },
+    causes:       { out: "Causes",           inn: "Caused by",             color: "#e07a5f", dash: "" },
+    counters:     { out: "Counters",         inn: "Countered by",          color: "#b97f93", dash: "" },
+    threatens:    { out: "Threatens",        inn: "Threatened by",         color: "#c0603a", dash: "6 2" }, // 4.8.0
+    applies_to:   { out: "Applies to",       inn: "Applied by",            color: "#6a9fd8", dash: "" },
+    requires:     { out: "Requires",         inn: "Required by",           color: "#4fb3c8", dash: "" }, // 4.8.0
+    supports:     { out: "Supports",         inn: "Supported by",          color: "#8bbf6a", dash: "" },
+    contradicts:  { out: "Contradicts",      inn: "Contradicted by",       color: "#d9435e", dash: "2 3" },
+    developed_by: { out: "Developed by",     inn: "Ideas developed here",  color: "#a58ad6", dash: "" },
+    summarizes:   { out: "Summarizes",       inn: "Summarized in",         color: "#c9a66b", dash: "1 3" }, // 4.8.0
+    related:      { out: "Related to",       inn: "Related from",          color: "#8a8a8a", dash: "5 4" },
+  };
+  /** Plain links in the text (and in properties that aren't typed links): "see also" links, drawn after the typed ones (3.29.0). */
+  const LINK_TYPES = { ...REL_TYPES, see: { out: "Links to", inn: "Linked from", color: "#8c8174", dash: "3 3", label: "see also" } };
+  const linkLabel = (t) => LINK_TYPES[t].label || t.replace("_", " ");
+
+  /**
+   * Pages two steps away from `id` that it doesn't link with: pages that several of its neighbors also
+   * link with. A neighbor or a candidate with many links counts for less, so a summary or a hub page that
+   * links to everything doesn't make everything look related. Returns [{ id, via: [neighbor ids], score }].
+   */
+  function suggestLinks(id, adj, opts = {}) {
+    const min = opts.min ?? 2, limit = opts.limit ?? 8, skip = opts.skip || (() => false);
+    const mine = adj.get(id) || new Map();
+    const cand = new Map();
+    for (const [n] of mine) {
+      const nn = adj.get(n) || new Map();
+      const w = 1 / Math.log(2 + nn.size);
+      for (const [c] of nn) {
+        if (c === id || mine.has(c) || skip(c)) continue;
+        if (!cand.has(c)) cand.set(c, { id: c, via: [], score: 0 });
+        const o = cand.get(c); o.via.push(n); o.score += w;
+      }
+    }
+    // a candidate with many links of its own is reached from everywhere, so it counts for less too
+    for (const c of cand.values()) c.score /= Math.sqrt(1 + (adj.get(c.id) || new Map()).size);
+    return [...cand.values()].filter((c) => c.via.length >= min).sort((a, b) => b.score - a.score || a.id.localeCompare(b.id)).slice(0, limit);
+  }
+
   const LINK_COLORS = { type_of: "#b87333", part_of: "#5fae9e", example_of: "#e0c040", causes: "#e07a5f", counters: "#b97f93", threatens: "#c0603a", applies_to: "#6a9fd8", requires: "#4fb3c8", supports: "#8bbf6a", contradicts: "#d9435e", developed_by: "#a58ad6", summarizes: "#c9a66b", related: "#8a8a8a", see: "#8c8174" };
-  return { parseTopics, assignTopics, layoutAtlas, layout, build, inAtlas, dotRadius, LINK_COLORS };
+  return { parseTopics, assignTopics, layoutAtlas, layout, build, inAtlas, inLinks, dotRadius, LINK_COLORS, LINK_TYPES, REL_TYPES, linkLabel, suggestLinks };
 })();
 if (typeof module !== "undefined") module.exports = Atlas;

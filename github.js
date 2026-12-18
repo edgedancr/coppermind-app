@@ -31,7 +31,7 @@ const GitHub = (() => {
   // In Nicrosil's mobile preview the page carries <meta name="cm-preview">, and "GitHub" is a stand-in on this computer that reads the vault.
   const API = document.querySelector('meta[name="cm-preview"]') ? location.origin + "/gh" : "https://api.github.com";
   // What is kept on the phone. Everything else in the vault is fetched when a link to it is opened.
-  const KEEP = [/^Wiki\//, /^Perspectives\//, /^Sources\/Source Cards\//, /^The Tinmind\//, /^SCHEMAS\//, /^_dashboard\.md$/];
+  const KEEP = [/^Wiki\//, /^Perspectives\//, /^Sources\/Source Cards\//, /^The Tinmind\//, /^SCHEMAS\//, /^_dashboard\.md$/, /^_topics\.md$/];
   const HIDE = [/^Ingestion\/Raw\//, /^Ingestion\/\.selected\//, /(^|\/)\.[^/]+/]; // never listed, linked or fetched
   let cfg = null; // { repo: "owner/name", key }
 
@@ -115,7 +115,7 @@ const GitHub = (() => {
     if (!b) { b = await bytes(f.sha); await Store.putBlob(f.sha, b).catch(() => {}); }
     return new Blob([b], { type: mime(f.path) });
   }
-  const enc = new TextEncoder(), dec = new TextDecoder();
+  const enc = new TextEncoder(), dec = new TextDecoder("utf-8", { ignoreBOM: true }); // a byte-order mark is kept, so a file written back is the same file
   const b64 = (text) => { const u = enc.encode(text); let s = ""; for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode(...u.subarray(i, i + 8192)); return btoa(s); };
   const unb64 = (b) => { const s = atob(b.replace(/\s/g, "")), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return dec.decode(u); };
   const route = (path) => `${repoPath()}/contents/${path.split("/").map(encodeURIComponent).join("/")}`;
@@ -131,5 +131,39 @@ const GitHub = (() => {
     try { const r = await call(route(path) + (branch ? "?ref=" + encodeURIComponent(branch) : "")); return { sha: r.sha, text: unb64(r.content || "") }; }
     catch (e) { if (e.kind === "repo") return null; throw e; }
   }
-  return { use: (c) => { cfg = c; }, sync, file, put, current };
+  /** The git id GitHub gives a text file, worked out here so the phone's copy matches it without asking. */
+  async function blobSha(text) {
+    const u = enc.encode(text), head = enc.encode("blob " + u.length + "\0"), all = new Uint8Array(head.length + u.length);
+    all.set(head); all.set(u, head.length);
+    return [...new Uint8Array(await crypto.subtle.digest("SHA-1", all))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  /**
+   * Changes several files in ONE commit (a page and the log, or a log and a deleted page).
+   * build(read) is called with read(path) -> { sha, text } | null (the file as it is on GitHub right now) and returns
+   * { set: { path: newText }, del: [paths] }; it may throw to stop. If GitHub's branch moved in the meantime the whole thing
+   * is read and built again (up to 3 times), so a file changed by another device is never overwritten.
+   * Returns { sha, shas: { path: new git id } }.
+   */
+  async function commit(message, build) {
+    const branch = (await Store.meta("branch")) || (await call(repoPath())).default_branch;
+    const refPath = `${repoPath()}/git/refs/heads/${branch.split("/").map(encodeURIComponent).join("/")}`;
+    for (let attempt = 0; ; attempt++) {
+      const head = (await call(refPath.replace("/git/refs/", "/git/ref/"))).object.sha;
+      const base = (await call(`${repoPath()}/git/commits/${head}`)).tree.sha;
+      const read = async (path) => {
+        try { const r = await call(route(path) + "?ref=" + head); if (!r.content && r.size) throw new Trouble("other", "That file is too large to change from the phone."); return { sha: r.sha, text: unb64(r.content || "") }; }
+        catch (e) { if (e.kind === "repo") return null; throw e; }
+      };
+      const { set = {}, del = [] } = await build(read);
+      const entries = [...Object.entries(set).map(([path, content]) => ({ path, mode: "100644", type: "blob", content })), ...del.map((path) => ({ path, mode: "100644", type: "blob", sha: null }))];
+      const step = async (fn) => { try { return await fn(); } catch (e) { if (e.kind === "conflict") throw new Trouble("other", "GitHub refused the change, so nothing was saved."); throw e; } };
+      const tree = await step(() => call(`${repoPath()}/git/trees`, { write: true, body: { base_tree: base, tree: entries } }));
+      const made = await step(() => call(`${repoPath()}/git/commits`, { write: true, body: { message, tree: tree.sha, parents: [head] } }));
+      try { await call(refPath, { method: "PATCH", write: true, body: { sha: made.sha, force: false } }); }
+      catch (e) { if (e.kind === "conflict") { if (attempt < 2) continue; throw new Trouble("other", "GitHub kept changing while saving, so nothing was saved. Try again."); } throw e; }
+      const shas = {}; for (const [p, t] of Object.entries(set)) shas[p] = await blobSha(t);
+      return { sha: made.sha, shas };
+    }
+  }
+  return { use: (c) => { cfg = c; }, sync, file, put, current, commit, blobSha };
 })();

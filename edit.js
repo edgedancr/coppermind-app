@@ -49,22 +49,22 @@ const Editor = (() => {
     el.style.height = v.height + "px"; el.style.top = v.offsetTop + "px";
   }
 
-  /** o: { title, text, onChange(text), onSave(text), onClose(), saving } */
+  /** o: { title, text, onChange(text), onSave(text) (the status button), onClose() (Done) } */
   function show(o) {
     const h = (t, a, ...k) => { const x = document.createElement(t); for (const n in a || {}) { if (n.startsWith("on")) x.addEventListener(n.slice(2), a[n]); else if (a[n] != null) x.setAttribute(n, a[n]); } x.append(...k.flat()); return x; };
     ta = h("textarea", { id: "ed-text", spellcheck: "true", autocapitalize: "sentences", autocorrect: "on", "aria-label": "Note text" });
     ta.value = o.text; onChange = o.onChange;
     ta.addEventListener("input", changed); ta.addEventListener("keydown", enter);
     const btn = (label, fn, cls) => h("button", { type: "button", class: cls || "tb", "aria-label": label, onpointerdown: (e) => e.preventDefault(), onclick: fn }, label === "Indent" ? "→" : label === "Outdent" ? "←" : label === "List" ? "•" : label === "Bold" ? "B" : label === "Highlight" ? "==" : label);
-    const save = h("button", { type: "button", class: "ed-save", onclick: () => o.onSave(ta.value) }, o.saveLabel || "Save");
+    const save = h("button", { type: "button", class: "ed-save is-ok", onclick: () => o.onSave(ta.value) }, o.saveLabel || "Saved");
     const body = h("div", { class: "ed-in" },
-      h("div", { class: "ed-top" }, h("button", { type: "button", class: "ed-x", onclick: () => o.onClose(ta.value) }, "Close"), h("div", { class: "ed-t" }, o.title), save),
+      h("div", { class: "ed-top" }, h("button", { type: "button", class: "ed-x", onclick: () => o.onClose(ta.value) }, "Done"), h("div", { class: "ed-t" }, o.title), save),
       ta,
       h("div", { class: "ed-tools", role: "toolbar", "aria-label": "Formatting" }, btn("Outdent", outdent), btn("Indent", indent), btn("List", bullet), btn("Bold", () => wrap("**")), btn("Highlight", () => wrap("=="))));
     el.replaceChildren(body); el.hidden = false; open = true; document.body.classList.add("editing");
     fit(); if (window.visualViewport) { visualViewport.addEventListener("resize", fit); visualViewport.addEventListener("scroll", fit); }
     ta.focus({ preventScroll: true }); const end = ta.value.length; ta.setSelectionRange(end, end); ta.scrollTop = ta.scrollHeight; // notes are mostly added at the end
-    return { save, text: () => ta.value, busy(b) { save.disabled = b; save.textContent = b ? "Saving…" : o.saveLabel || "Save"; } };
+    return { save, text: () => ta.value, /** The button at the top right doubles as the save status: label, and "ok" | "warn" | "" for its look. */ status(label, cls) { save.textContent = label; save.className = "ed-save " + (cls ? "is-" + cls : ""); } };
   }
   function hide() {
     if (!open) return; open = false; el.hidden = true; el.replaceChildren(); el.style.height = el.style.top = ""; document.body.classList.remove("editing");

@@ -1,7 +1,7 @@
 // The screens. Reading only: nothing here writes to GitHub.
 "use strict";
 (() => {
-  const VERSION = "0.2.2";
+  const VERSION = "0.2.3";
   const PREVIEW = !!document.querySelector('meta[name="cm-preview"]'); // Nicrosil's mobile preview on the desktop
   if (PREVIEW) window.addEventListener("message", (e) => { if (e.source === window.parent && e.data === "cm-reload") location.reload(); }); // Nicrosil's Reload keeps the page you're on
   const $ = (id) => document.getElementById(id);
@@ -19,6 +19,7 @@
     return el;
   }
   const ICONS = {
+    map: "M12 3a3 3 0 100 6 3 3 0 000-6zM5 14a3 3 0 100 6 3 3 0 000-6zM19 14a3 3 0 100 6 3 3 0 000-6zM10.5 8.5l-4 6M13.5 8.5l4 6M8 17h8",
     back: "M15 5l-7 7 7 7", more: "M5 12h.01M12 12h.01M19 12h.01", search: "M11 4a7 7 0 100 14 7 7 0 000-14zM16 16l4.5 4.5",
     gear: "M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4", notes: "M6 3h9l4 4v14H6zM9 11h7M9 15h7", sync: "M19 8a8 8 0 00-14-1M5 3v4h4M5 16a8 8 0 0014 1M19 21v-4h-4", right: "M9 5l7 7-7 7", close: "M6 6l12 12M18 6L6 18", edit: "M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4",
   };
@@ -44,20 +45,21 @@
   const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
   /* ---------- the vault in memory ---------- */
-  const V = { pages: new Map(), byName: new Map(), tree: [], head: null, checked: 0, back: null };
+  const V = { pages: new Map(), byName: new Map(), tree: [], head: null, checked: 0, back: null, atlas: null };
   const TIN = "The Tinmind/";
   const isTin = (p) => p.startsWith(TIN);
+  const editable = (p) => isTin(p) || Review.reviewable(p); // pages that can be edited here; their raw text is kept on the phone
   const base = (p) => p.split("/").pop().replace(/\.md$/i, "");
   const collate = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" }).compare;
   const byTitle = (a, b) => collate(a.name, b.name);
 
   async function load() {
     const [rows, tree, head, checked] = await Promise.all([Store.all(), Store.meta("tree"), Store.meta("head"), Store.meta("checked")]);
-    V.pages = new Map(); V.byName = new Map(); V.back = null;
+    V.pages = new Map(); V.byName = new Map(); V.back = null; V.atlas = null;
     V.tree = tree || rows.map((r) => ({ path: r.path, sha: r.sha })); V.head = head; V.checked = checked || 0;
     for (const r of rows) {
       const { fm, body } = MD.split(r.text);
-      V.pages.set(r.path, { path: r.path, sha: r.sha, name: base(r.path), fm, body, kind: kindOf(r.path), raw: isTin(r.path) ? r.text : null });
+      V.pages.set(r.path, { path: r.path, sha: r.sha, name: base(r.path), fm, body, kind: kindOf(r.path), raw: editable(r.path) ? r.text : null });
     }
     for (const f of V.tree) {
       const file = f.path.split("/").pop(), k = file.replace(/\.md$/i, "").toLowerCase();
@@ -95,7 +97,37 @@
     }
     return (V.back.get(path) || []).slice().sort(byTitle);
   }
-  const drafts = () => [...V.pages.values()].filter((p) => p.fm.status === "draft").sort((a, b) => (arr(b.fm.changes_since_verified).length ? 1 : 0) - (arr(a.fm.changes_since_verified).length ? 1 : 0) || byTitle(a, b));
+  /* ---------- topics (as on Nicrosil's atlas) ---------- */
+  function atlas() {
+    if (V.atlas) return V.atlas;
+    const tp = V.pages.get("_topics.md"), A = Atlas.build(tp ? tp.body : "", V.pages, MD.links, resolve);
+    const NO = A.topics.length; // "No topic yet" sorts last
+    V.atlas = { B: A, map: null, topics: A.topics, of: (path) => { const k = A.of.has(path) ? A.of.get(path) : -1; return k >= 0 ? { name: A.topics[k].name, rank: k } : { name: "No topic yet", rank: NO }; }, has: !!tp };
+    return V.atlas;
+  }
+
+  /* ---------- the review queue (as in Nicrosil's sidebar) ---------- */
+  const SORTS = { clean: "Clean", flagged: "Flagged", type: "Type", topic: "Topic", az: "A–Z" };
+  const GROUPS = ["Frameworks", "Concepts", "Case Studies", "Glossary", "People", "Summaries", "Prompts", "Workflows", "Guides", "Analyses", "Perspectives", "Source Cards"];
+  const Q = { sort: "clean", auto: true, folded: [] }; // kept on this phone
+  try { Object.assign(Q, JSON.parse(localStorage.getItem("cm-queue") || "{}")); } catch (e) {}
+  if (!SORTS[Q.sort]) Q.sort = "clean";
+  const keepQ = () => { try { localStorage.setItem("cm-queue", JSON.stringify(Q)); } catch (e) {} };
+  let skipped = []; // skipped drafts go to the end until the app is closed, like the desktop's session
+  const flagMemo = new Map();
+  const flagsOf = (pg) => { const m = flagMemo.get(pg.path); if (m && m.sha === pg.sha) return m.flags; const flags = Review.flags(pg.raw || ""); flagMemo.set(pg.path, { sha: pg.sha, flags }); return flags; };
+  const changesOf = (pg) => arr(pg.fm.changes_since_verified).map(String).filter(Boolean);
+  const groupRank = (g) => { const i = GROUPS.indexOf(g); return i < 0 ? GROUPS.length : i; };
+  /** Drafts in review order: pages changed since verified first, then the chosen order; skipped pages last, in the order they were skipped. */
+  function queue() {
+    const d = [...V.pages.values()].filter((p) => p.fm.status === "draft" && Review.reviewable(p.path));
+    const byType = (x, y) => groupRank(x.kind) - groupRank(y.kind) || collate(x.name, y.name);
+    const base = { clean: (x, y) => flagsOf(x).length - flagsOf(y).length || byType(x, y), flagged: (x, y) => flagsOf(y).length - flagsOf(x).length || byType(x, y), type: byType, topic: (x, y) => atlas().of(x.path).rank - atlas().of(y.path).rank || byType(x, y), az: (x, y) => collate(x.name, y.name) }[Q.sort];
+    const cmp = (x, y) => (changesOf(y).length > 0) - (changesOf(x).length > 0) || base(x, y);
+    skipped = skipped.filter((s) => d.some((p) => p.path === s));
+    return d.filter((p) => !skipped.includes(p.path)).sort(cmp).concat(skipped.map((s) => d.find((p) => p.path === s)));
+  }
+  const drafts = queue;
 
   /* ---------- moving between screens ---------- */
   let at = 0;
@@ -122,11 +154,12 @@
     const [path, qs] = (location.hash.replace(/^#/, "") || "/").split("?");
     const part = path.split("/").slice(1).map((s) => { try { return decodeURIComponent(s); } catch (e) { return s; } });
     const opt = new URLSearchParams(qs || "");
-    main.replaceChildren();
-    const routes = { "": home, tin, course, p: page, browse, review, search, more };
+    main.replaceChildren(); if (mapOff) { mapOff(); mapOff = null; }
+    document.body.classList.toggle("mapping", part[0] === "map");
+    const routes = { "": home, tin, course, p: page, browse, review, search, more, topics, topic, map: mapView };
     document.body.classList.toggle("tin", part[0] === "tin" || part[0] === "course" || (part[0] === "p" && isTin(part[1] || "")));
     (routes[part[0]] || home)(part[1], opt);
-    drawTabs(part[0] === "p" ? (isTin(part[1]) ? "tin" : "") : { course: "tin", browse: "", review: "" }[part[0]] ?? part[0]);
+    drawTabs(part[0] === "p" ? (isTin(part[1]) ? "tin" : "") : { course: "tin", browse: "", review: "", topics: "", topic: "", map: "" }[part[0]] ?? part[0]);
     const head = opt.get("h");
     if (y != null) scrollTo(0, y);
     else if (!(head && jump(head))) scrollTo(0, 0);
@@ -169,8 +202,8 @@
     const q = quote("_dashboard.md", "coppermind-hero");
     main.append(h("div", { class: "hero" }, logo(), h("h1", { class: "grad" }, "The Coppermind"), q && h("p", { class: "q" }, q), stamp()),
       h("a", { class: "find", href: "#/search" }, icon("search"), "Search the Coppermind"));
-    if (d.length) main.append(h("a", { class: "panel review", href: "#/review" }, h("span", { class: "big" }, d.length), h("span", {}, h("b", {}, "Waiting for review"), h("small", {}, "Read them here; verify on the desktop for now")), icon("right")));
-    main.append(label("Browse"), h("div", { class: "grid" }, Object.keys(counts).sort((a, b) => counts[b] - counts[a]).map((k) => h("a", { class: "tile", href: "#/browse/" + encodeURIComponent(k) }, h("span", {}, k), h("b", {}, counts[k])))));
+    if (d.length) main.append(h("a", { class: "panel review", href: "#/review" }, h("span", { class: "big" }, d.length), h("span", {}, h("b", {}, "Waiting for review"), h("small", {}, "Open the review queue")), icon("right")));
+    main.append(label("Browse"), V.pages.has("_topics.md") ? h("a", { class: "panel topics-link", href: "#/topics" }, icon("map"), h("span", {}, h("b", {}, "Topics"), h("small", {}, "The atlas, and every page in each topic")), icon("right")) : "", h("div", { class: "grid" }, Object.keys(counts).sort((a, b) => counts[b] - counts[a]).map((k) => h("a", { class: "tile", href: "#/browse/" + encodeURIComponent(k) }, h("span", {}, k), h("b", {}, counts[k])))));
     if (recent.length) main.append(label("Recently verified"), h("div", { class: "rows" }, recent.map((p) => pageRow(p, `${ONE[p.kind]} · ${day(p.fm.verified_on)}`))));
   }
   function browse(kind) {
@@ -194,12 +227,288 @@
     main.append(title, list.length > 12 ? input : "", h("div", { class: "rows" }, box));
   }
   function review() {
-    drawBar("Review");
-    const d = drafts(), re = d.filter((p) => arr(p.fm.changes_since_verified).length), nu = d.filter((p) => !arr(p.fm.changes_since_verified).length);
-    main.append(h("h1", { class: "grad" }, "Waiting for review"), h("p", { class: "lead" }, "This version only reads. Verify these with Nicrosil on the desktop."));
-    if (re.length) main.append(label(`Changed since verified · ${re.length}`), h("div", { class: "rows drafts" }, re.map((p) => pageRow(p, MD.plain(arr(p.fm.changes_since_verified).slice(-1)[0])))));
-    if (nu.length) main.append(label(`New drafts · ${nu.length}`), h("div", { class: "rows drafts" }, nu.map((p) => pageRow(p))));
-    if (!d.length) main.append(h("p", { class: "none" }, "Nothing is waiting."));
+    drawBar("Review queue");
+    const all = [...V.pages.values()].filter((p) => Review.reviewable(p.path) && (p.fm.status === "draft" || p.fm.status === "verified"));
+    const done = all.filter((p) => p.fm.status === "verified").sort(byTitle), order = queue(), pct = all.length ? Math.round((done.length / all.length) * 100) : 0;
+    main.append(h("h1", { class: "grad" }, "Review queue"),
+      h("div", { class: "q-bar", role: "progressbar", "aria-valuenow": String(pct), "aria-valuemin": "0", "aria-valuemax": "100" }, (() => { const f = h("div", { class: "q-fill" }); f.style.width = pct + "%"; return f; })()),
+      h("p", { class: "lead" }, `${done.length} of ${all.length} pages verified (${pct}%)`),
+      h("p", { class: "q-lab" }, "Order"), h("div", { class: "seg q-sort" }, Object.entries(SORTS).map(([k, t]) => h("button", { class: k === Q.sort ? "on" : "", "aria-pressed": String(k === Q.sort), onclick: () => { Q.sort = k; keepQ(); show(scrollY); } }, t))),
+      h("label", { class: "q-auto" }, h("input", { type: "checkbox", checked: Q.auto, onchange: (e) => { Q.auto = e.target.checked; keepQ(); } }), "Open the next draft after verifying"),
+      order.length ? h("a", { class: "btn main", href: pageUrl(order[0].path) }, "Open next draft") : h("p", { class: "none" }, "The queue is empty."));
+    if (Q.sort === "topic" && !atlas().has) main.append(h("p", { class: "lead sm" }, "_topics.md isn't on this phone yet, so every page is under No topic yet. Tap the sync line on the Home screen."));
+    if (Q.sort === "topic") main.append(h("p", { class: "lead sm" }, "Topics are worked out from the links, as on the atlas. Source cards aren't on the atlas, so they're under No topic yet."));
+    if (skipped.length) main.append(h("p", { class: "lead sm" }, `${plural(skipped.length, "page")} skipped for now: dimmed below, and opened after the others.`));
+    const re = order.filter((p) => changesOf(p).length), nu = order.filter((p) => !changesOf(p).length);
+    const list = (title, rows) => {
+      const box = h("div", { class: "rows q-list" }), grouped = Q.sort === "type" || Q.sort === "topic", counts = {};
+      const gOf = (p) => (Q.sort === "topic" ? atlas().of(p.path).name : p.kind);
+      rows.forEach((p) => { counts[gOf(p)] = (counts[gOf(p)] || 0) + 1; });
+      let last = null, hide = false;
+      for (const p of rows) {
+        if (grouped && gOf(p) !== last) {
+          const g = gOf(p), key = Q.sort === "topic" ? `${title}|topic|${g}` : `${title}|${g}`, shut = Q.folded.includes(key);
+          box.append(h("button", { class: "q-group" + (shut ? " shut" : ""), "aria-expanded": String(!shut), onclick: () => { Q.folded = shut ? Q.folded.filter((k) => k !== key) : Q.folded.concat(key); keepQ(); show(scrollY); } }, h("span", {}, g), h("span", { class: "row-n" }, counts[g])));
+          last = g; hide = shut;
+        }
+        if (!hide) box.append(qRow(p, Q.sort !== "type"));
+      }
+      main.append(label(`${title} · ${rows.length}`), box);
+    };
+    if (re.length) list("Changed since verified", re);
+    if (nu.length) list(re.length ? "New drafts" : "Drafts", nu);
+    const rules = [...V.pages.values()].filter((p) => p.fm.status === "draft" && !Review.reviewable(p.path) && !isTin(p.path));
+    if (rules.length) main.append(h("p", { class: "lead sm" }, `${plural(rules.length, "other draft")} (rules or vault files) can only be verified on the desktop: ${rules.map((p) => p.name).join(", ")}.`));
+    if (done.length) main.append(h("details", { class: "fold" }, h("summary", {}, "Verified", h("span", { class: "row-n" }, done.length)), h("div", { class: "rows q-list q-done" }, done.map((p) => qRow(p, true, true)))));
+  }
+  /** One row of the queue: the name, its page type, and badges (R = changed since verified; A, G, Q, W = open flags; ✓ = none). */
+  function qRow(p, type, quiet) {
+    const fl = quiet ? [] : flagsOf(p), ch = quiet ? [] : changesOf(p), n = {};
+    fl.forEach((f) => { n[f.kind] = (n[f.kind] || 0) + 1; });
+    const short = { caution: "A", todo: "G", question: "Q", warning: "W" }, words = { caution: "accuracy check", todo: "gap", question: "question", warning: "warning" };
+    const badges = quiet ? [] : [ch.length ? h("span", { class: "q-b q-b-r", "aria-label": `Changed since verified: ${plural(ch.length, "change")}` }, "R") : "",
+      ...Object.keys(short).filter((k) => n[k]).map((k) => h("span", { class: "q-b q-b-" + k, "aria-label": plural(n[k], words[k]) }, short[k] + (n[k] > 1 ? n[k] : ""))),
+      fl.length ? "" : h("span", { class: "q-b q-b-ok", "aria-label": "No open flags" }, "✓")];
+    return h("a", { class: "row q-row" + (ch.length ? " has-changes" : fl.length ? " has-flags" : "") + (skipped.includes(p.path) ? " is-skipped" : ""), href: pageUrl(p.path) },
+      h("span", { class: "row-b" }, h("span", { class: "row-t" }, p.name), type ? h("span", { class: "row-k" }, ONE[p.kind] || p.kind) : ""), h("span", { class: "q-bs" }, badges));
+  }
+
+  /** The topics in _topics.md, each with how far along its pages are. */
+  function topics() {
+    drawBar("Topics");
+    const A = atlas(), pages = [...V.pages.values()].filter((p) => Atlas.inAtlas(p.path) && (p.fm.status === "draft" || p.fm.status === "verified"));
+    const by = new Map(); pages.forEach((p) => { const r = A.of(p.path).rank; if (!by.has(r)) by.set(r, []); by.get(r).push(p); });
+    main.append(h("h1", { class: "grad" }, "Topics"), h("p", { class: "lead" }, "The topics in _topics.md. As on the atlas, every wiki page and perspective joins the topic it is most closely linked to; anchor pages are pinned to theirs."),
+      h("a", { class: "btn main", href: "#/map" }, "Open the atlas"));
+    const rowFor = (name, desc, rank) => {
+      const l = by.get(rank) || [], v = l.filter((p) => p.fm.status === "verified").length, d = l.length - v, pct = l.length ? Math.round((v / l.length) * 100) : 0;
+      const fill = h("div", { class: "q-fill" }); fill.style.width = pct + "%";
+      return h("a", { class: "topic-row", href: "#/topic/" + rank }, h("span", { class: "topic-n" }, name), desc ? h("span", { class: "row-s" }, MD.plain(desc)) : "",
+        h("div", { class: "q-bar sm" }, fill), h("span", { class: "row-k" }, `${plural(l.length, "page")} · ${v} verified${d ? ` · ${d} waiting` : ""}`));
+    };
+    main.append(h("div", { class: "topic-list" }, A.topics.map((t, i) => rowFor(t.name, t.desc, i)), by.has(A.topics.length) ? rowFor("No topic yet", "Pages with no path of links to any anchor.", A.topics.length) : ""));
+  }
+  /** One topic: its anchors, then its drafts in queue order, then its verified pages. */
+  function topic(k) {
+    const A = atlas(), rank = Number(k), t = A.topics[rank], name = t ? t.name : "No topic yet";
+    drawBar(name);
+    const l = [...V.pages.values()].filter((p) => Atlas.inAtlas(p.path) && A.of(p.path).rank === rank);
+    const anchors = t ? t.anchors.map((p) => V.pages.get(p)).filter(Boolean) : [];
+    const order = queue(), d = order.filter((p) => l.includes(p) && !anchors.includes(p)), v = l.filter((p) => !anchors.includes(p) && !d.includes(p)).sort(byTitle);
+    main.append(h("h1", { class: "grad" }, name), t && t.desc ? h("p", { class: "lead" }, MD.plain(t.desc)) : "", l.length ? h("a", { class: "btn", href: "#/map?t=" + rank }, "See it on the atlas") : "");
+    if (anchors.length) main.append(label("Anchor pages"), h("div", { class: "rows q-list" }, anchors.map((p) => qRow(p, true, p.fm.status !== "draft"))));
+    if (d.length) main.append(label(`Waiting for review · ${d.length}`), h("div", { class: "rows q-list" }, d.map((p) => qRow(p, true))));
+    if (v.length) main.append(label(`Other pages · ${v.length}`), h("div", { class: "rows q-list q-done" }, v.map((p) => qRow(p, true, true))));
+    if (!l.length) main.append(h("p", { class: "none" }, "No pages are in this topic."));
+  }
+
+
+  /* ---------- the atlas (Nicrosil's map, for a touch screen) ---------- */
+  // The layout is the desktop's (atlas.js), shaped for a tall screen. Drag to move, pinch to zoom; tap a topic to look inside it, a page to trace its links.
+  let mapOff = null;
+  const PAGE_COLORS = { concept: "#7aa2d6", glossary: "#9ac28a", framework: "#d6a76a", "case-study": "#d98a8a", person: "#c3a0d9", summary: "#8fb8b0", prompt: "#d9cf7a", workflow: "#8aa0b8", guide: "#b8b08a", analysis: "#cc9a7a", perspective: "#a8a8a8" };
+  const STATE_COLORS = { verified: "#5fae9e", rereview: "#ecb54e", draft: "#a65f2b", "": "#8a8178" };
+  const STATE_LABELS = { verified: "Verified", rereview: "Changed since verified", draft: "Draft", "": "No status" };
+  const stateOf = (pg) => (!pg ? "" : pg.fm.status === "verified" ? "verified" : pg.fm.status === "draft" ? (changesOf(pg).length ? "rereview" : "draft") : "");
+  function mapView(_, opt) {
+    const A = atlas();
+    drawBar("Atlas");
+    if (!A.has) { main.append(h("h1", { class: "grad dull" }, "No topics yet"), h("p", { class: "lead" }, "_topics.md isn't on this phone. Tap the sync line on the Home screen.")); return; }
+    const B = A.B, M = A.map || (A.map = Atlas.layout(B, 0.62)), NS2 = "http://www.w3.org/2000/svg";
+    const S = (parent, tag, attrs, text) => { const el = document.createElementNS(NS2, tag); for (const k in attrs) el.setAttribute(k, attrs[k]); if (text != null) el.textContent = text; if (parent) parent.append(el); return el; };
+    const st = { topic: null, focus: null, color: localStorage.getItem("cm-map-color") || "type" };
+    if (opt.get("p") && M.pos.has(opt.get("p"))) { st.focus = opt.get("p"); st.topic = B.of.get(st.focus); }
+    else if (opt.get("t") != null && M.groups.some((g) => String(g.key) === opt.get("t"))) st.topic = Number(opt.get("t"));
+    const tname = (k) => (k < 0 ? "No topic yet" : B.topics[k].name), grp = (k) => M.groups.find((g) => g.key === k);
+    const topicOf = (p) => B.of.get(p);
+    const out = new Map(B.ids.map((p) => [p, []])), inn = new Map(B.ids.map((p) => [p, []]));
+    B.edges.forEach((e) => { out.get(e.from).push(e); inn.get(e.to).push(e); });
+
+    const stage = h("div", { class: "map-stage" }), crumbs = h("div", { class: "map-crumbs" }), card = h("div", { class: "map-card" });
+    const seg = h("div", { class: "seg map-seg" });
+    const svg = S(null, "svg", { class: "map-svg", role: "img", "aria-label": "Atlas of the wiki's topics" });
+    const defs = S(svg, "defs", {});
+    const grad = (id, kind, attrs, stops) => { const g = S(defs, kind, { id, ...attrs }); stops.forEach(([o, c, op]) => S(g, "stop", { offset: o, "stop-color": c, ...(op != null ? { "stop-opacity": op } : {}) })); };
+    grad("mf", "radialGradient", { cx: 0.5, cy: 0.5, r: 0.6 }, [["0%", "#86d2c1", 0.06], ["80%", "#d99a62", 0.02], ["100%", "#d99a62", 0.07]]);
+    grad("mfn", "radialGradient", { cx: 0.5, cy: 0.5, r: 0.6 }, [["0%", "#8a8178", 0.05], ["100%", "#8a8178", 0.03]]);
+    grad("mr", "linearGradient", { x1: 0, y1: 0, x2: 1, y2: 0.35 }, [["0", "#d99a62"], ["0.45", "#f6d3a8"], ["0.6", "#d99a62"], ["1", "#86d2c1"]]);
+    const gBands = S(svg, "g", {}), gTopics = S(svg, "g", {}), gEdges = S(svg, "g", {}), gDots = S(svg, "g", {}), gLabels = S(svg, "g", {}), gNames = S(svg, "g", {});
+    // bands between topics, rim to rim, as wide as the links between them
+    const bands = [];
+    for (const [k, n] of M.pairs) {
+      const [a, b] = k.split("|").map(Number), P = grp(a), Q2 = grp(b); if (!P || !Q2) continue;
+      const dx = Q2.x - P.x, dy = Q2.y - P.y, dist = Math.hypot(dx, dy) || 1, ux = dx / dist, uy = dy / dist;
+      const x1 = P.x + ux * P.r, y1 = P.y + uy * P.r, x2 = Q2.x - ux * Q2.r, y2 = Q2.y - uy * Q2.r;
+      const mx = (x1 + x2) / 2 - uy * dist * 0.08, my = (y1 + y2) / 2 + ux * dist * 0.08, id = "mb" + bands.length;
+      grad(id, "linearGradient", { gradientUnits: "userSpaceOnUse", x1, y1, x2, y2 }, [["0", "#d99a62"], ["0.5", "#f0c590"], ["1", "#86d2c1"]]);
+      const el = S(gBands, "path", { d: `M${x1},${y1} Q${mx},${my} ${x2},${y2}`, class: "m-band", stroke: `url(#${id})` });
+      el.style.strokeWidth = `calc(${Math.min(5, 0.8 + 0.5 * Math.sqrt(n))}px * var(--k, 1))`;
+      bands.push({ a, b, el });
+    }
+    // topic circles and their names
+    const discs = new Map(), names = new Map();
+    for (const g of M.groups) {
+      discs.set(g.key, S(gTopics, "circle", { cx: g.x, cy: g.y, r: g.r, class: "m-disc" + (g.key < 0 ? " none" : ""), fill: g.key < 0 ? "url(#mfn)" : "url(#mf)", stroke: "url(#mr)" }));
+      const nm = S(gNames, "g", { class: "m-name" + (g.key < 0 ? " none" : ""), transform: `translate(${g.x} ${g.y - g.r})` }), sc = S(nm, "g", { class: "m-scale" });
+      S(sc, "line", { x1: 0, y1: -11, x2: 0, y2: 0, class: "m-tick" }); S(sc, "circle", { cx: 0, cy: 0, r: 1.8, class: "m-tdot" });
+      const words = tname(g.key).split(" "), lines = []; let ln = "";
+      for (const w of words) { if (ln && (ln + " " + w).length > 16) { lines.push(ln); ln = w; } else ln = ln ? ln + " " + w : w; }
+      lines.push(ln);
+      const tx = S(sc, "text", { x: 0, y: -17, "text-anchor": "middle", class: "m-tname" });
+      lines.slice(0, 2).concat(lines.length > 2 ? [] : []).forEach((l, i) => S(tx, "tspan", { x: 0, dy: i ? "1.3em" : `${-(Math.min(2, lines.length) - 1) * 1.3}em` }, i === 1 && lines.length > 2 ? lines.slice(1).join(" ") : l));
+      names.set(g.key, nm);
+    }
+    // one dot per page; anchors get a ring
+    const dots = new Map(), rings = new Map(), labels = new Map(), rad = (p) => Atlas.dotRadius(B.inDeg.get(p));
+    for (const p of B.ids) {
+      const xy = M.pos.get(p); if (!xy) continue;
+      dots.set(p, S(gDots, "circle", { cx: xy.x, cy: xy.y, r: rad(p), class: "m-dot" }));
+      if (B.anchorSet.has(p)) rings.set(p, S(gDots, "circle", { cx: xy.x, cy: xy.y, r: rad(p) + 2.6, class: "m-ring" }));
+      const pg = V.pages.get(p); labels.set(p, S(gLabels, "text", { x: xy.x, y: xy.y - rad(p) - 3, "text-anchor": "middle", class: "m-label" }, (pg ? pg.name : base(p)).replace(/^(.{25}).+$/, "$1…")));
+    }
+    const paint = () => { for (const [p, el] of dots) { const pg = V.pages.get(p); el.style.fill = st.color === "type" ? PAGE_COLORS[String(pg && pg.fm.type || "")] || "#999999" : STATE_COLORS[stateOf(pg)]; } };
+    const drawSeg = () => seg.replaceChildren(...[["type", "Type"], ["status", "Status"]].map(([k, t]) => h("button", { class: st.color === k ? "on" : "", "aria-pressed": String(st.color === k), onclick: () => { st.color = k; try { localStorage.setItem("cm-map-color", k); } catch (e) {} drawSeg(); paint(); drawCard(); } }, t)));
+
+    /* ----- the view box ----- */
+    let vb = null, anim = 0;
+    const box = () => stage.getBoundingClientRect();
+    const setVB = (v) => { vb = v; svg.setAttribute("viewBox", `${v.x} ${v.y} ${v.w} ${v.h}`); svg.style.setProperty("--k", String(v.w / Math.max(1, box().width))); };
+    const all = () => { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (const g of M.groups) { x0 = Math.min(x0, g.x - g.r); x1 = Math.max(x1, g.x + g.r); y0 = Math.min(y0, g.y - g.r - 40); y1 = Math.max(y1, g.y + g.r); } return { x0, y0, x1, y1 }; };
+    const WHOLE = all();
+    function fit() {
+      let b;
+      if (st.focus) { const ps = [st.focus, ...out.get(st.focus).map((e) => e.to), ...inn.get(st.focus).map((e) => e.from)].map((p) => M.pos.get(p)).filter(Boolean); b = { x0: Math.min(...ps.map((q) => q.x)) - 30, x1: Math.max(...ps.map((q) => q.x)) + 30, y0: Math.min(...ps.map((q) => q.y)) - 30, y1: Math.max(...ps.map((q) => q.y)) + 30 }; }
+      else if (st.topic != null && grp(st.topic)) { const g = grp(st.topic); b = { x0: g.x - g.r - 8, x1: g.x + g.r + 8, y0: g.y - g.r - 34, y1: g.y + g.r + 8 }; }
+      else b = WHOLE;
+      const r = box(), top = crumbs.offsetHeight + (st.focus ? 22 : 54) /* room for the topic names above the circles */, visH = Math.max(80, r.height - card.offsetHeight - top - 8);
+      const s = Math.max((b.x1 - b.x0) / (r.width - 24), (b.y1 - b.y0) / visH);
+      const cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2;
+      return { x: cx - (r.width * s) / 2, y: cy - (top + visH / 2) * s, w: r.width * s, h: r.height * s };
+    }
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    function glide(to) {
+      cancelAnimationFrame(anim);
+      if (!vb || reduced) return setVB(to);
+      const from = { ...vb }, t0 = performance.now();
+      const step = (t) => { const f = Math.min(1, (t - t0) / 320), e = 1 - Math.pow(1 - f, 3); setVB({ x: from.x + (to.x - from.x) * e, y: from.y + (to.y - from.y) * e, w: from.w + (to.w - from.w) * e, h: from.h + (to.h - from.h) * e }); if (f < 1) anim = requestAnimationFrame(step); };
+      anim = requestAnimationFrame(step);
+    }
+
+    /* ----- what is shown ----- */
+    function apply() {
+      const tkey = st.focus ? topicOf(st.focus) : st.topic, focus = st.focus;
+      const near = new Set(focus ? [focus, ...out.get(focus).map((e) => e.to), ...inn.get(focus).map((e) => e.from)] : []);
+      svg.classList.toggle("zoomed", tkey != null); svg.classList.toggle("tracing", !!focus);
+      for (const [k, el] of discs) el.classList.toggle("on", k === tkey);
+      for (const [k, el] of names) el.classList.toggle("on", k === tkey);
+      for (const b of bands) { b.el.classList.toggle("lit", !focus && tkey != null && (b.a === tkey || b.b === tkey)); b.el.classList.toggle("faded", !!focus || (tkey != null && b.a !== tkey && b.b !== tkey)); }
+      const shown = new Set();
+      if (focus) { const typed = [...out.get(focus), ...inn.get(focus)].filter((e) => e.type !== "see").map((e) => (e.from === focus ? e.to : e.from)); const l = [...near]; (l.length <= 12 ? l : [focus, ...typed.slice(0, 8), ...l.sort((x, y) => B.inDeg.get(y) - B.inDeg.get(x)).slice(0, 5)]).forEach((p) => shown.add(p)); }
+      else if (tkey != null) { const g = grp(tkey); if (g) { [...g.members].sort((x, y) => B.inDeg.get(y) - B.inDeg.get(x)).slice(0, 12).forEach((p) => shown.add(p)); g.members.forEach((p) => { if (B.anchorSet.has(p)) shown.add(p); }); } }
+      for (const [p, el] of dots) { const dim = focus ? !near.has(p) : tkey != null && topicOf(p) !== tkey; el.classList.toggle("dim", dim); el.classList.toggle("focus", p === focus); el.classList.toggle("near", !!focus && near.has(p) && p !== focus); const r = rings.get(p); if (r) r.classList.toggle("dim", dim); }
+      for (const [p, el] of labels) el.classList.toggle("shown", shown.has(p));
+      gEdges.replaceChildren();
+      const merged = new Map();
+      const line = (e, cls) => {
+        const a = M.pos.get(e.from), b = M.pos.get(e.to); if (!a || !b) return;
+        const dx = b.x - a.x, dy = b.y - a.y, dist = Math.hypot(dx, dy) || 1, rb = rad(e.to) + 1.5, x2 = b.x - (dx / dist) * rb, y2 = b.y - (dy / dist) * rb;
+        const mx = (a.x + x2) / 2 - (dy / dist) * dist * 0.1, my = (a.y + y2) / 2 + (dx / dist) * dist * 0.1;
+        const d = `M${a.x.toFixed(1)},${a.y.toFixed(1)} Q${mx.toFixed(1)},${my.toFixed(1)} ${x2.toFixed(1)},${y2.toFixed(1)}`, k = cls + "|" + e.type;
+        merged.set(k, (merged.get(k) || "") + d);
+      };
+      if (focus) { out.get(focus).forEach((e) => line(e, "trace")); inn.get(focus).forEach((e) => line(e, "trace")); }
+      else if (tkey != null) for (const e of B.edges) { const ta = topicOf(e.from), tb = topicOf(e.to); if (ta === tkey && tb === tkey) line(e, "inside"); else if (ta === tkey || tb === tkey) line(e, "across"); }
+      for (const [k, d] of merged) { const [cls, type] = k.split("|"); const p = S(gEdges, "path", { d, class: `m-edge ${cls}` + (type === "see" ? " see" : "") }); p.style.stroke = Atlas.LINK_COLORS[type] || "#8c8174"; }
+      drawCrumbs(); drawCard();
+      const q = focus ? "?p=" + encodeURIComponent(focus) : tkey != null ? "?t=" + tkey : "";
+      history.replaceState(history.state, "", "#/map" + q);
+      requestAnimationFrame(() => glide(fit()));
+    }
+    function drawCrumbs() {
+      const tkey = st.focus ? topicOf(st.focus) : st.topic, bits = [h("button", { class: "map-crumb", onclick: () => { st.topic = null; st.focus = null; apply(); } }, "All topics")];
+      if (tkey != null) bits.push(h("span", { class: "map-sep" }, "›"), h("button", { class: "map-crumb", onclick: () => { st.topic = tkey; st.focus = null; apply(); } }, tname(tkey)));
+      if (st.focus) bits.push(h("span", { class: "map-sep" }, "›"), h("span", { class: "map-crumb here" }, base(st.focus)));
+      crumbs.replaceChildren(...bits);
+    }
+    const counts = (list) => { const n = { verified: 0, rereview: 0, draft: 0, "": 0 }; list.forEach((p) => n[stateOf(V.pages.get(p))]++); return n; };
+    const legend = () => st.color === "type"
+      ? h("div", { class: "map-key" }, Object.entries(PAGE_COLORS).filter(([t]) => B.ids.some((p) => (V.pages.get(p) || { fm: {} }).fm.type === t)).map(([t, c]) => { const s = h("span", { class: "map-kd" }); s.style.background = c; return h("span", {}, s, t.replace("-", " ")); }))
+      : h("div", { class: "map-key" }, ["verified", "rereview", "draft"].map((t) => { const s = h("span", { class: "map-kd" }); s.style.background = STATE_COLORS[t]; return h("span", {}, s, STATE_LABELS[t].toLowerCase()); }));
+    function drawCard() {
+      const tkey = st.focus ? topicOf(st.focus) : st.topic;
+      if (st.focus) {
+        const pg = V.pages.get(st.focus), o = out.get(st.focus), i = inn.get(st.focus), typed = [...o, ...i].filter((e) => e.type !== "see").length;
+        card.replaceChildren(h("b", { class: "map-t" }, pg ? pg.name : base(st.focus)),
+          h("p", { class: "map-s" }, [ONE[kindOf(st.focus)] || "", STATE_LABELS[stateOf(pg)], plural(B.inDeg.get(st.focus), "page") + " link here", typed ? plural(typed, "typed link") : ""].filter(Boolean).join(" · ")),
+          h("div", { class: "pair" }, h("a", { class: "btn main", href: pageUrl(st.focus) }, "Open page"), h("button", { class: "btn", onclick: () => { st.focus = null; apply(); } }, "Back to topic")));
+      } else if (tkey != null) {
+        const g = grp(tkey), n = counts(g ? g.members : []), t = B.topics[tkey];
+        card.replaceChildren(h("b", { class: "map-t" }, tname(tkey)), t && t.desc ? h("p", { class: "map-s" }, MD.plain(t.desc)) : "",
+          h("p", { class: "map-s" }, [plural(g ? g.members.length : 0, "page"), n.verified + " verified", n.draft + n.rereview ? `${n.draft + n.rereview} waiting` : ""].filter(Boolean).join(" · ") + ". Tap a dot to trace its links."),
+          h("a", { class: "btn", href: "#/topic/" + tkey }, "List its pages"));
+      } else {
+        const key = h("details", { class: "map-fold" }, h("summary", {}, "Key"), legend());
+        key.addEventListener("toggle", () => glide(fit()));
+        card.replaceChildren(h("p", { class: "map-s" }, `${plural(M.groups.length - (M.groups.some((g) => g.key < 0) ? 1 : 0), "topic")}, ${plural(B.ids.length, "page")}. Tap a topic to look inside it; pinch to zoom.`), key);
+      }
+    }
+
+    /* ----- touch: drag, pinch, tap ----- */
+    const pts = new Map(); let gst = null;
+    const local = (e) => { const r = box(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+    const toUser = (p, v = vb) => { const r = box(); return { x: v.x + (p.x / r.width) * v.w, y: v.y + (p.y / r.height) * v.h }; };
+    const clampW = (w) => Math.min((WHOLE.x1 - WHOLE.x0) * 4, Math.max(40, w));
+    svg.addEventListener("pointerdown", (e) => {
+      cancelAnimationFrame(anim); try { svg.setPointerCapture(e.pointerId); } catch (x) {}
+      pts.set(e.pointerId, local(e));
+      if (pts.size === 1) gst = { p0: local(e), vb0: { ...vb }, t0: Date.now(), moved: false };
+      else if (pts.size === 2) { const [a, b] = [...pts.values()]; gst = { pinch: true, d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, m0: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, vb0: { ...vb }, moved: true }; }
+    });
+    svg.addEventListener("pointermove", (e) => {
+      if (!pts.has(e.pointerId) || !gst) return;
+      pts.set(e.pointerId, local(e)); const r = box();
+      if (gst.pinch && pts.size >= 2) {
+        const [a, b] = [...pts.values()], d = Math.hypot(a.x - b.x, a.y - b.y) || 1, m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+        const u = toUser(gst.m0, gst.vb0), w = clampW(gst.vb0.w * (gst.d0 / d)), hh = w * (r.height / r.width);
+        setVB({ x: u.x - (m.x / r.width) * w, y: u.y - (m.y / r.height) * hh, w, h: hh });
+      } else if (!gst.pinch) {
+        const p = local(e), dx = p.x - gst.p0.x, dy = p.y - gst.p0.y;
+        if (!gst.moved && Math.hypot(dx, dy) < 8) return;
+        gst.moved = true; const k = gst.vb0.w / r.width;
+        setVB({ ...gst.vb0, x: gst.vb0.x - dx * k, y: gst.vb0.y - dy * k });
+      }
+    });
+    const up = (e) => {
+      if (!pts.has(e.pointerId)) return;
+      const p = pts.get(e.pointerId); pts.delete(e.pointerId);
+      if (gst && !gst.moved && pts.size === 0 && Date.now() - gst.t0 < 600) tap(p);
+      if (pts.size === 1 && gst && gst.pinch) { const q = [...pts.values()][0]; gst = { p0: q, vb0: { ...vb }, t0: 0, moved: true }; }
+      else if (!pts.size) gst = null;
+    };
+    svg.addEventListener("pointerup", up); svg.addEventListener("pointercancel", (e) => { pts.delete(e.pointerId); if (!pts.size) gst = null; });
+    svg.addEventListener("wheel", (e) => { e.preventDefault(); const r = box(), m = local(e), u = toUser(m), w = clampW(vb.w * Math.exp(e.deltaY * 0.0015)), hh = w * (r.height / r.width); setVB({ x: u.x - (m.x / r.width) * w, y: u.y - (m.y / r.height) * hh, w, h: hh }); }, { passive: false });
+    function tap(p) {
+      const u = toUser(p), k = vb.w / box().width, tkey = st.focus ? topicOf(st.focus) : st.topic;
+      if (tkey != null) { // inside a topic: the nearest dot within a finger's reach
+        const pool = st.focus ? [...new Set([st.focus, ...out.get(st.focus).map((e) => e.to), ...inn.get(st.focus).map((e) => e.from)])] : (grp(tkey) || { members: [] }).members;
+        let best = null, bd = Infinity;
+        for (const q of pool) { const xy = M.pos.get(q); if (!xy) continue; const d = Math.hypot(xy.x - u.x, xy.y - u.y); if (d < bd) { bd = d; best = q; } }
+        if (best && bd <= Math.max(rad(best) + 4 * k, 18 * k)) { st.focus = best; st.topic = topicOf(best); return apply(); }
+      }
+      const g = M.groups.find((x) => Math.hypot(x.x - u.x, x.y - u.y) <= x.r);
+      if (g && g.key !== tkey) { st.topic = g.key; st.focus = null; return apply(); }
+      if (g) { if (st.focus) { st.focus = null; apply(); } return; }
+      if (st.focus) st.focus = null; else st.topic = null; // empty space: one step back out
+      apply();
+    }
+
+    drawSeg(); paint();
+    stage.append(svg, crumbs, seg, card); main.append(stage);
+    stage.style.top = bar.offsetHeight + "px";
+    const onResize = () => { stage.style.top = bar.offsetHeight + "px"; setVB(fit()); };
+    addEventListener("resize", onResize);
+    mapOff = () => { removeEventListener("resize", onResize); cancelAnimationFrame(anim); };
+    apply(); setVB(fit());
   }
 
   /* ---------- Tinmind ---------- */
@@ -282,7 +591,7 @@
     if (!pg) return other(path);
     shown = { notes: [], path };
     const tinny = isTin(path), draft = pg.fm.status === "draft";
-    drawBar(pg.name, h("span", { class: "ibs" }, tinny && h("button", { class: "ib", "aria-label": "Edit this note", onclick: () => edit(path) }, icon("edit")), h("button", { class: "ib", "aria-label": "Page options", onclick: () => options(pg) }, icon("more"))));
+    drawBar(pg.name, h("span", { class: "ibs" }, editable(path) && h("button", { class: "ib", "aria-label": tinny ? "Edit this note" : "Edit this page", onclick: () => edit(path) }, icon("edit")), h("button", { class: "ib", "aria-label": "Page options", onclick: () => options(pg) }, icon("more"))));
     const d = tinny && noteDate(pg.name);
     const meta = tinny ? [pg.fm.course || "Notebook", d ? d.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" }) : pg.fm.semester]
       : [ONE[pg.kind] || pg.kind, draft ? "Draft" : pg.fm.status === "verified" ? `Verified ${day(pg.fm.verified_on)}` : ""];
@@ -294,6 +603,7 @@
     if (pg.kind === "Source Cards") main.append(h("p", { class: "meta" }, pg.fm.reliability && pg.fm.credibility ? `Rated ${pg.fm.reliability}-${pg.fm.credibility}` : "Not rated yet"));
     main.append(body(pg));
     if (pg.fm.file) { const t = resolve(pg.fm.file.replace(/^.*\[\[|\]\].*$/g, "")); if (t) main.append(h("a", { class: "btn", href: pageUrl(t) }, "Open the original")); }
+    if (draft && Review.reviewable(path)) main.append(reviewCard(pg));
     const typed = TYPED.map((k) => [k, arr(pg.fm[k]).flatMap((x) => MD.links(x))]).filter(([, l]) => l.length), back = backlinks(path);
     const n = typed.reduce((a, [, l]) => a + l.length, 0) + back.length;
     if (n) {
@@ -353,7 +663,9 @@
   function options(pg) {
     const props = Object.entries(pg.fm).filter(([k, v]) => arr(v).length && !TYPED.includes(k));
     const ask = `Read _AGENTS.md first, then answer from the Coppermind. ${isTin(pg.path) ? "This is about the Tinmind: you may read the note" : "My question is about the page"} "${pg.path}". `;
-    openSheet(h("h2", { class: "lab" }, "This page"), isTin(pg.path) ? h("button", { class: "btn", onclick: () => { closeSheet(); edit(pg.path); } }, "Edit this note") : "",
+    openSheet(h("h2", { class: "lab" }, "This page"), editable(pg.path) ? h("button", { class: "btn", onclick: () => { closeSheet(); edit(pg.path); } }, isTin(pg.path) ? "Edit this note" : "Edit this page") : "",
+      pg.fm.status === "draft" && Review.reviewable(pg.path) ? [h("button", { class: "btn main", onclick: () => verifySheet(pg.path) }, "Verify this page"), h("button", { class: "btn bad", onclick: () => rejectSheet(pg.path) }, "Reject this page")] : "",
+      Atlas.inAtlas(pg.path) && V.pages.has("_topics.md") ? h("a", { class: "btn", href: "#/map?p=" + encodeURIComponent(pg.path) }, "Show on the atlas") : "",
       h("a", { class: "btn main", target: "_blank", rel: "noopener", href: `https://claude.ai/code/new?repo=${encodeURIComponent(cfg.repo).replace("%2F", "/")}&mode=plan&q=${encodeURIComponent(ask)}` }, "Ask Claude about it"),
       h("p", { class: "lead" }, "Opens Claude with this page named and your repository picked. You finish the question."),
       props.length ? h("details", { class: "fold" }, h("summary", {}, "Properties"), h("dl", {}, props.map(([k, v]) => [h("dt", {}, k.replace(/_/g, " ")), h("dd", {}, arr(v).map(MD.plain).join(", "))]))) : "");
@@ -365,7 +677,7 @@
     if (!words.length) return out;
     for (const pg of V.pages.values()) {
       const t = isTin(pg.path);
-      if (pg.path === "_dashboard.md" || (scope === "Coppermind" && t) || (scope === "Tinmind" && !t)) continue;
+      if (pg.path === "_dashboard.md" || pg.path === "_topics.md" || (scope === "Coppermind" && t) || (scope === "Tinmind" && !t)) continue;
       const name = pg.name.toLowerCase(), al = arr(pg.fm.aliases).join(" · ").toLowerCase(), text = pg.low || (pg.low = pg.body.toLowerCase());
       let s = name === whole || al.split(" · ").includes(whole) ? 100 : name.startsWith(whole) ? 60 : name.includes(whole) ? 40 : text.includes(whole) ? 8 : 0;
       if (!words.every((w) => { if (name.includes(w)) { s += 14; return true; } if (al.includes(w)) { s += 9; return true; } const i = text.indexOf(w); if (i < 0) return false; s += Math.min(6, 1 + text.split(w, 7).length - 1); return true; })) continue;
@@ -408,7 +720,7 @@
     main.append(h("h1", { class: "grad" }, "More"), label("Syncing"),
       h("p", { class: "lead" }, V.head ? `The last push to GitHub was ${moment(V.head.when)}. Anything done on a desktop since then isn't here until that desktop pushes.` : "Nothing has been synced yet."), stamp(),
       queuedCount() ? h("div", { class: "co co-changes" }, h("div", { class: "co-t" }, `${plural(queuedCount(), "edit")} waiting to send`), h("button", { class: "btn", onclick: () => flush(true) }, "Send now")) : "",
-      h("p", { class: "lead" }, "Reading needs a key with Contents set to Read-only. Editing Tinmind notes needs Read and write."),
+      h("p", { class: "lead" }, "Reading needs a key with Contents set to Read-only. Editing, verifying and rejecting need Read and write."),
       label("Text size"), h("div", { class: "seg" }, [["s", "Small"], ["m", "Medium"], ["l", "Large"]].map(([k, t]) => h("button", { class: k === size ? "on" : "", "aria-pressed": String(k === size), onclick: () => { localStorage.setItem("cm-size", k); sizes(); show(scrollY); } }, t))),
       label("Rules"), h("div", { class: "rows" }, [...V.pages.values()].filter((p) => p.kind === "SCHEMAS").sort(byTitle).map((p) => pageRow(p, p.fm.version ? `Version ${p.fm.version}` : ""))),
       label("This phone"), h("p", { class: "lead" }, `${V.pages.size} pages from ${cfg.repo} are kept on this phone. App version ${VERSION}${PREVIEW ? " (preview on the desktop: edits stay in the preview)" : ""}.`),
@@ -418,7 +730,120 @@
   async function wipe() { localStorage.removeItem("cm-cfg"); await Store.wipe(); closeSheet(); history.replaceState({ at: 0 }, "", "#/"); location.reload(); }
   const sizes = () => { document.documentElement.dataset.size = localStorage.getItem("cm-size") || "m"; };
 
-  /* ---------- editing (Tinmind notes only) ---------- */
+
+  /* ---------- verify and reject ---------- */
+  const halt = (m) => { const e = new Error(m); e.halt = true; return e; };
+  /** The two buttons at the end of a draft. */
+  function reviewCard(pg) {
+    const re = changesOf(pg).length > 0, fl = flagsOf(pg), l = queue(), i = l.findIndex((p) => p.path === pg.path);
+    return h("div", { class: "review-card" }, h("h2", { class: "lab" }, re ? "Review the changes" : "Review this draft"),
+      h("p", { class: "lead" }, (i >= 0 ? `${i + 1} of ${l.length} in the queue. ` : "") + (re ? "The Coppermind changed this page after you verified it." : "Read it, then decide.")),
+      fl.length ? h("ul", { class: "q-flags" }, fl.map((f) => h("li", { class: "q-f-" + f.kind }, Review.flagName(f)))) : h("p", { class: "q-ok" }, "No open flags."),
+      h("div", { class: "trio" }, h("button", { class: "btn main", onclick: () => verifySheet(pg.path) }, "Verify"), h("button", { class: "btn", onclick: () => skip(pg.path) }, "Skip"), h("button", { class: "btn bad", onclick: () => rejectSheet(pg.path) }, "Reject")),
+      h("a", { class: "q-back", href: "#/review" }, "Review queue"));
+  }
+  /** An edit not yet on GitHub blocks reviewing, because the review must be of what GitHub holds. */
+  function pending(path) { if (edits[path]) { toast("This page has an edit that isn't on GitHub yet. Open it with the pencil and finish it first."); return true; } return false; }
+  /** Where to go once this draft is dealt with: the next one in the list, or the list itself. */
+  function nextAfter(path) { const l = queue(), i = l.findIndex((p) => p.path === path); const n = (i < 0 ? l : l.slice(i + 1).concat(l.slice(0, i))).find((p) => p.path !== path); return n ? pageUrl(n.path) : "#/review"; }
+  /** Moves a draft to the end of the queue for now and opens the next one. */
+  function skip(path) {
+    const nxt = nextAfter(path); skipped = skipped.filter((p) => p !== path).concat(path);
+    toast(`Skipped ${base(path)}. It's at the end of the queue until the app is closed.`);
+    if (nxt === pageUrl(path)) return show(scrollY);
+    history.replaceState({ at }, "", nxt); show(0);
+  }
+  function moveOn(url) { closeSheet(); history.replaceState({ at }, "", url); show(0); }
+  /** The page is in the phone's copy as GitHub now holds it. */
+  async function adopt(path, raw, sha, gone) {
+    V.back = null; V.atlas = null;
+    if (gone) {
+      V.pages.delete(path); V.tree = V.tree.filter((f) => f.path !== path);
+      for (const [k, l] of V.byName) { const r = l.filter((x) => x !== path); if (r.length) V.byName.set(k, r); else V.byName.delete(k); }
+      await Store.finish([path], { tree: V.tree });
+    } else {
+      const { fm, body } = MD.split(raw); V.pages.set(path, { path, sha, name: base(path), fm, body, kind: kindOf(path), raw });
+      const f = V.tree.find((x) => x.path === path); if (f) f.sha = sha;
+      await Store.put([{ path, sha, text: raw }]); await Store.setMeta("tree", V.tree);
+    }
+  }
+  /** What went wrong, in words, for the person. */
+  function whyNot(x) {
+    if (x.halt) return x.message;
+    if (x.kind === "offline") return "This needs a connection. Nothing was changed.";
+    return x.kind ? x.message : "Couldn't finish: " + x.message;
+  }
+  const NO_LOG = (p) => `There is no log file for this month yet (${p}). Open Obsidian once so Nicrosil starts it, then try again. Nothing was changed.`;
+
+  function verifySheet(path) {
+    const pg = V.pages.get(path); if (!pg || pending(path)) return;
+    const card = pg.kind === "Source Cards", fl = Review.flags(pg.raw || ""), ch = arr(pg.fm.changes_since_verified);
+    const box = h("div", {}, h("h2", { class: "lab" }, `Verify ${pg.name}`));
+    if (pg.fm.status !== "draft") return toast("This page is already verified.");
+    let rel = "", cred = "";
+    if (card) {
+      const have = Review.rated(pg.fm), prop = Review.proposed(pg.raw);
+      rel = have.rel || (prop && prop.rel) || ""; cred = have.cred || (prop && prop.cred) || "";
+    }
+    const go = h("button", { class: "btn main", onclick: () => run() }, "Verify");
+    const note = h("textarea", { class: "inp note", rows: 2, placeholder: "What did you change while reading it? (optional)", "aria-label": "What you changed", maxlength: 400 });
+    const pick = (title, list, get, set) => { const row = h("div", { class: "seg wrap" }); const draw = () => row.replaceChildren(...list.map(([k]) => h("button", { class: get() === k ? "on" : "", "aria-pressed": String(get() === k), onclick: () => { set(k); draw(); sync(); } }, k))); draw(); const d = h("p", { class: "lead sm" }); const sync2 = () => { const f = list.find(([k]) => k === get()); d.textContent = f ? f[1] : ""; }; row.addEventListener("click", sync2); sync2(); return h("div", {}, h("h3", {}, title), row, d); };
+    const sync = () => { go.disabled = card && !(rel && cred); };
+    if (card) box.append(h("p", { class: "lead" }, "A source card needs its rating before it can be verified."), pick("How reliable is the source?", Review.REL, () => rel, (k) => { rel = k; }), pick("How credible is this information?", Review.CRED, () => cred, (k) => { cred = k; }));
+    if (ch.length) box.append(h("div", { class: "co co-changes" }, h("div", { class: "co-t" }, "Changed since you verified it"), h("ul", {}, ch.map((c) => h("li", {}, MD.inline(c))))));
+    if (fl.length) box.append(h("div", { class: "co co-caution" }, h("div", { class: "co-t" }, plural(fl.length, "flag") + " still on this page"), h("ul", {}, fl.map((f) => h("li", {}, Review.flagName(f)))), h("p", { class: "lead sm" }, "Verifying keeps them and lists them in the log.")));
+    const err = h("p", { class: "err" });
+    box.append(note, err, go, h("p", { class: "lead sm" }, "Saves to GitHub as one commit with the log entry. Nicrosil updates the index next time it opens."));
+    sync(); openSheet(box);
+    async function run() {
+      go.disabled = true; go.textContent = "Verifying…"; err.textContent = "";
+      const date = Review.today(), logP = Review.logPath(date), name = pg.name, text = note.value.trim();
+      try {
+        const r = await GitHub.commit(`phone verify: ${name}`, async (read) => {
+          const cur = await read(path); if (!cur) throw halt("This page was deleted on GitHub.");
+          if (cur.sha !== pg.sha) throw halt("This page changed on GitHub since this copy. Tap the sync line on the Home screen, read it again, then verify.");
+          if (MD.split(cur.text).fm.status !== "draft") throw halt("This page is already verified on GitHub.");
+          const log = await read(logP); if (!log) throw halt(NO_LOG(logP));
+          const page = Review.verified(cur.text, date, card ? { rel, cred } : null);
+          return { set: { [path]: page, [logP]: Review.addToLog(log.text, Review.verifyEntry({ name, date, note: text, openFlags: Review.flags(cur.text) })) } };
+        });
+        const nxt = nextAfter(path);
+        await adopt(path, Review.verified(pg.raw, date, card ? { rel, cred } : null), r.shas[path]);
+        toast(`${name} is verified`); moveOn(Q.auto ? nxt : pageUrl(path));
+      } catch (x) { err.textContent = whyNot(x); go.disabled = false; go.textContent = "Verify"; sync(); }
+    }
+  }
+
+  function rejectSheet(path) {
+    const pg = V.pages.get(path); if (!pg || pending(path)) return;
+    if (pg.fm.status !== "draft") return toast("Only drafts can be rejected.");
+    const dang = backlinks(path).map((b) => b.name).sort(collate);
+    const why = h("textarea", { class: "inp note", rows: 3, placeholder: "Why is it being rejected?", "aria-label": "Reason", maxlength: 400 });
+    const err = h("p", { class: "err" });
+    const go = h("button", { class: "btn bad", disabled: true, onclick: () => run() }, "Reject and delete");
+    why.addEventListener("input", () => { go.disabled = !why.value.trim(); });
+    const box = h("div", {}, h("h2", { class: "lab" }, `Reject ${pg.name}?`), h("p", { class: "lead" }, "The page is deleted from GitHub, and the reason goes in the log. It can be brought back from GitHub's history."));
+    if (dang.length) box.append(h("div", { class: "co co-warning" }, h("div", { class: "co-t" }, `${plural(dang.length, "page")} still link to it`), h("p", {}, dang.slice(0, 12).join(", ") + (dang.length > 12 ? `, and ${dang.length - 12} more` : "")), h("p", { class: "lead sm" }, "Those links stay as they are, and the log lists them.")));
+    box.append(why, err, go); openSheet(box);
+    async function run() {
+      go.disabled = true; go.textContent = "Rejecting…"; err.textContent = "";
+      const date = Review.today(), logP = Review.logPath(date), name = pg.name, reason = why.value.trim();
+      try {
+        await GitHub.commit(`phone reject: ${name}`, async (read) => {
+          const cur = await read(path); if (!cur) throw halt("This page is already gone from GitHub.");
+          if (cur.sha !== pg.sha) throw halt("This page changed on GitHub since this copy. Tap the sync line on the Home screen, read it again, then reject.");
+          if (MD.split(cur.text).fm.status !== "draft") throw halt("This page is verified on GitHub, so it can't be rejected.");
+          const log = await read(logP); if (!log) throw halt(NO_LOG(logP));
+          return { set: { [logP]: Review.addToLog(log.text, Review.rejectEntry({ name, date, reason, dangling: dang })) }, del: [path] };
+        });
+        const nxt = nextAfter(path); delete edits[path]; keepEdits();
+        await adopt(path, null, null, true);
+        toast(`${name} was rejected`); moveOn(Q.auto ? nxt : "#/review");
+      } catch (x) { err.textContent = whyNot(x); go.disabled = !why.value.trim(); go.textContent = "Reject and delete"; }
+    }
+  }
+
+  /* ---------- editing (any page, but never the status) ---------- */
   // edits[path] = { base: sha it was started from (null for a new note), text: the note body, head: its property block, eol, state: "draft" | "queued" | "conflict", at }
   let edits = {};
   try { edits = JSON.parse(localStorage.getItem("cm-edits") || "{}"); } catch (e) { edits = {}; }
@@ -429,7 +854,12 @@
   const today = () => { const d = new Date(); return `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}-${String(d.getFullYear()).slice(2)}`; };
   let sending = false;
 
-  /** Opens the editor on a note, carrying on from any unsaved edit. */
+  /** The open editor, if any: { path, push }. Its note is saved by the editor itself, so flush() leaves it alone. */
+  let live = null;
+  const flight = {}; // path -> the send in progress, so two sends of one note never race each other
+  const IDLE = 8000, GAP = 45000; // autosave: after 8 s without typing, and at most about once a minute
+
+  /** Opens the editor on a note, carrying on from any unsaved edit. It saves to GitHub by itself while you write. */
   function edit(path, fresh) {
     const pg = V.pages.get(path);
     let e = edits[path];
@@ -441,47 +871,83 @@
       if (fresh) keepEdits();
     }
     const startText = e.text, name = base(path);
-    let cur = e.text, ui;
-    const stash = (t) => { cur = t; e.text = t; e.at = Date.now(); if (e.state === "queued") e.state = "draft"; clearTimeout(stash.t); stash.t = setTimeout(keepEdits, 400); };
-    const leave = () => { clearTimeout(stash.t); Editor.hide(); keepEdits(); show(scrollY); };
-    const close = (t) => {
-      cur = t; e.text = t;
-      if (e.state === "draft" && t === (e.orig != null ? e.orig : startText)) { delete edits[path]; keepEdits(); return leave(); }
-      if (e.state !== "draft" && t === startText) return leave();
-      openSheet(h("h2", { class: "lab" }, "Leave without saving?"), h("p", { class: "lead" }, "Your changes stay on this phone, so you can come back to them."),
-        h("button", { class: "btn", onclick: () => { closeSheet(); leave(); } }, "Leave, keep my changes"),
-        h("button", { class: "btn bad", onclick: () => { closeSheet(); delete edits[path]; leave(); } }, "Throw my changes away"));
-    };
-    const save = async (t) => {
-      stash(t); clearTimeout(stash.t);
-      if (t === (e.orig != null ? e.orig : startText) && e.state === "draft") { delete edits[path]; keepEdits(); return leave(); }
-      e.state = "queued"; keepEdits(); ui.busy(true);
+    const dirty = () => e.text !== (e.orig != null ? e.orig : startText); // changed since the last save to GitHub
+    let ui, busyNow = false, off = false, failed = null, pushed = false, lastTry = 0, lastPush = 0, lastKey = Date.now(), timer = 0, tick = 0;
+    const paint = () => { if (!ui) return;
+      if (busyNow) ui.status("Saving…", "");
+      else if (e.state === "conflict") ui.status("Changed on GitHub", "warn");
+      else if (failed) ui.status("Not saved", "warn");
+      else if (off && dirty()) ui.status("Offline", "warn");
+      else ui.status(dirty() ? "Save" : "Saved", dirty() ? "" : "ok"); };
+    const plan = () => { clearTimeout(timer); if (!dirty() || e.state === "conflict") return; timer = setTimeout(() => push(false), Math.max(IDLE, lastPush + GAP - Date.now())); };
+    const stash = (t) => { e.text = t; e.at = Date.now(); lastKey = e.at; if (e.state === "queued") e.state = "draft"; clearTimeout(stash.t); stash.t = setTimeout(keepEdits, 400); paint(); plan(); };
+    const stop = () => { clearTimeout(timer); clearInterval(tick); clearTimeout(stash.t); };
+    /** Sends what is written now. Returns "done", "offline", "conflict" or a message. Nothing is closed or shown here. */
+    const push = async (user) => {
+      if (!ui) return "done";
+      clearTimeout(timer);
+      if (!dirty()) { paint(); return "done"; }
+      if (e.state === "conflict") { paint(); return "conflict"; }
+      busyNow = true; lastTry = Date.now(); e.state = "queued"; keepEdits(); paint();
       const r = await send(path);
-      ui.busy(false);
-      if (r === "done") { Editor.hide(); toast("Saved to GitHub"); if (location.hash.startsWith(pageUrl(path))) show(scrollY); else go(pageUrl(path)); }
-      else if (r === "conflict") { Editor.hide(); show(scrollY); conflict(path); }
-      else if (r === "offline") { Editor.hide(); toast("Saved on this phone. It will send when you're online."); if (location.hash.startsWith(pageUrl(path))) show(scrollY); else go(pageUrl(path)); }
-      else { toast(r); }
+      busyNow = false;
+      if (r === "done") { off = false; failed = null; pushed = true; lastPush = Date.now(); }
+      else if (r === "offline") off = true;
+      else if (r !== "conflict") { failed = r; if (user) toast(r); }
+      paint(); if (r === "done") plan();
+      return r;
     };
-    ui = Editor.show({ title: name, text: e.text, onChange: stash, onSave: save, onClose: close });
+    const resolve = () => { stop(); live = null; Editor.hide(); show(scrollY); conflict(path); };
+    const finish = () => {
+      stop(); live = null; Editor.hide();
+      if (!dirty()) delete edits[path];
+      keepEdits();
+      if (pushed) toast("Saved to GitHub");
+      if (pushed && V.pages.has(path) && !location.hash.startsWith(pageUrl(path))) go(pageUrl(path)); else show(scrollY);
+    };
+    const done = async () => {
+      if (!dirty() && e.state !== "conflict") return finish();
+      const r = await push(true);
+      if (r === "done") finish();
+      else if (r === "offline") { toast("Saved on this phone. It will send when you're online."); finish(); }
+      else if (r === "conflict") resolve();
+      else openSheet(h("h2", { class: "lab" }, "Couldn't save"), h("p", { class: "lead" }, r + " Your words are still kept on this phone."),
+        h("button", { class: "btn", onclick: () => closeSheet() }, "Keep editing"),
+        h("button", { class: "btn", onclick: () => { closeSheet(); finish(); } }, "Leave, keep my changes"),
+        h("button", { class: "btn bad", onclick: () => { closeSheet(); delete edits[path]; finish(); } }, "Throw away what isn't saved"));
+    };
+    ui = Editor.show({ title: name, text: e.text, onChange: stash, onClose: done, onSave: async () => { if ((await push(true)) === "conflict") resolve(); } });
+    live = { path, push: () => push(false) };
+    // a quiet check every 10 s: sends a long stretch of typing that never paused, and retries after being offline or failing
+    tick = setInterval(() => { if (!dirty() || busyNow || e.state === "conflict" || Date.now() - lastKey < 2000) return; if (Date.now() - lastTry >= (off || failed ? 30000 : 90000)) push(false); }, 10000);
+    paint(); plan();
   }
 
   /** Sends one saved edit to GitHub. Returns "done", "offline", "conflict", or a message to show. */
   async function send(path) {
+    while (flight[path]) await flight[path].catch(() => {});
+    if (!edits[path]) return "done";
+    const p = sendNow(path); flight[path] = p;
+    try { return await p; } finally { delete flight[path]; }
+  }
+  async function sendNow(path) {
     const e = edits[path]; if (!e) return "done";
     const message = `${e.base ? "phone edit" : "phone note"}: ${base(path)}`;
+    const sent = e.text, raw = rawOf(path, e);
     try {
-      const sha = await GitHub.put(path, rawOf(path, e), e.base, message);
-      const raw = rawOf(path, e), { fm, body } = MD.split(raw);
+      const sha = await GitHub.put(path, raw, e.base, message);
+      const { fm, body } = MD.split(raw);
       V.pages.set(path, { path, sha, name: base(path), fm, body, kind: kindOf(path), raw });
       if (!V.tree.some((f) => f.path === path)) V.tree.push({ path, sha });
       else V.tree.find((f) => f.path === path).sha = sha;
       const k = path.split("/").pop(), key = k.replace(/\.md$/i, "").toLowerCase();
       for (const n of new Set([key, k.toLowerCase()])) { const l = V.byName.get(n) || []; if (!l.includes(path)) { l.push(path); V.byName.set(n, l); } }
-      V.back = null;
+      V.back = null; V.atlas = null;
       await Store.put([{ path, sha, text: raw }]);
       await Store.setMeta("tree", V.tree);
-      delete edits[path]; keepEdits(); return "done";
+      if (live && live.path === path) { e.base = sha; e.orig = sent; e.state = "draft"; } // still being written: carry on from this save
+      else delete edits[path];
+      keepEdits(); return "done";
     } catch (x) {
       if (x.kind === "offline") { e.state = "queued"; keepEdits(); return "offline"; }
       if (x.kind === "conflict") { e.state = "conflict"; keepEdits(); return "conflict"; }
@@ -492,7 +958,7 @@
   /** Sends every edit that was saved while offline. */
   async function flush(asked) {
     if (sending || !cfg) return;
-    const todo = Object.keys(edits).filter((p) => edits[p].state === "queued");
+    const todo = Object.keys(edits).filter((p) => edits[p].state === "queued" && !(live && live.path === p)); // the open editor saves its own note
     if (!todo.length) return;
     sending = true; let done = 0, bad = null;
     for (const p of todo) { const r = await send(p); if (r === "done") done++; else if (r === "conflict") bad = bad || p; else if (r !== "offline") { if (asked) toast(r); } }
@@ -579,10 +1045,18 @@
     })();
     restamp();
   }
+  let listening = false;
+  /** Page-wide listeners, set up once, before the first screen, so they work in the session where the key was first entered too. */
+  function listen() {
+    if (listening) return; listening = true;
+    document.addEventListener("visibilitychange", () => { if (!cfg) return; if (document.hidden) { keepEdits(); if (live) live.push(); } else { if (Date.now() - V.checked > 60000) update(false); else restamp(); flush(false); } });
+    addEventListener("online", () => { if (!cfg) return; flush(false); if (live) live.push(); });
+  }
   async function start() {
     sizes();
     if ("scrollRestoration" in history) history.scrollRestoration = "manual";
     try { cfg = JSON.parse(localStorage.getItem("cm-cfg")); } catch (e) { cfg = null; }
+    listen();
     if (!cfg && PREVIEW) { cfg = { repo: "edgedancr/The-Coppermind", key: "preview" }; localStorage.setItem("cm-cfg", JSON.stringify(cfg)); }
     if ("serviceWorker" in navigator && !PREVIEW) navigator.serviceWorker.register("sw.js").catch(() => {}); // the preview always loads fresh files
     if (!cfg) return setup();
@@ -590,8 +1064,6 @@
     await load();
     history.replaceState({ at: 0 }, "", location.hash || "#/");
     show(); update(false); flush(false);
-    document.addEventListener("visibilitychange", () => { if (document.hidden) keepEdits(); else { if (Date.now() - V.checked > 60000) update(false); else restamp(); flush(false); } });
-    addEventListener("online", () => flush(false));
   }
   start().catch((e) => { main.replaceChildren(h("p", { class: "err" }, "The app couldn't open its storage: " + e.message)); });
 })();

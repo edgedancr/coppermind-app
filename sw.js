@@ -1,9 +1,9 @@
 // Keeps the app itself (never any notes) on the phone, so it opens offline.
 // Change VERSION whenever any file of the app changes, or phones keep the old one.
-const VERSION = "0.2.5";
+const VERSION = "0.2.6";
 const CACHE = "coppermind-app-" + VERSION;
 const FILES = ["./", "index.html", "app.css", "app.js", "markdown.js", "review.js", "atlas.js", "github.js", "edit.js", "manifest.webmanifest",
-  "vendor/marked.js", "vendor/purify.js", "vendor/almendra-sc.woff2", "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png"];
+  "vendor/marked.js", "vendor/purify.js", "vendor/cm.js", "vendor/cm.css", "vendor/almendra-sc.woff2", "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE)

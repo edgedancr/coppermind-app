@@ -1,4 +1,4 @@
-marked 15.0.12, DOMPurify and the Almendra SC font, unchanged except for a removed source-map line.
+marked 15.0.12, DOMPurify and the Almendra SC font, unchanged except for a removed source-map line. CodeMirror 6 is at the end.
 
 == marked ==
 # License information
@@ -176,3 +176,30 @@ INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
 DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
+
+== CodeMirror 6 (vendor/cm.js, vendor/cm.css) ==
+@codemirror/state, @codemirror/view, @codemirror/commands, @codemirror/language, @lezer/common, @lezer/highlight, @lezer/markdown,
+style-mod, w3c-keyname and crelt, bundled into one file. style-mod is changed in one line so it adds its styles as a constructed
+style sheet on the page (the app's Content-Security-Policy blocks style tags). cm.css is a copy of @codemirror/view's base theme.
+
+MIT License
+
+Copyright (C) 2018-2021 by Marijn Haverbeke <marijn@haverbeke.berlin> and others
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.

@@ -1,0 +1,75 @@
+/* CodeMirror's own layout rules (its base theme), as a plain file. CodeMirror also adds them itself; this copy is here in case a browser refuses that,
+   since the app's Content-Security-Policy blocks style tags. Made from @codemirror/view 6.44.3's base theme; dark-variant rules left out. */
+.cm-editor.cm-focused { outline: rgb(33, 33, 33) dotted 1px; }
+.cm-editor { box-sizing: border-box; flex-direction: column; position: relative !important; display: flex !important; }
+.cm-editor .cm-scroller > * { transform: translateY(var(--scroll-offset)); }
+.cm-editor .cm-scroller { font-family: monospace; line-height: 1.4; height: 100%; overflow-x: auto; position: relative; z-index: 0; overflow-anchor: none; --scroll-offset: ; display: flex !important; align-items: flex-start !important; }
+.cm-editor .cm-content[contenteditable="true"] { -webkit-user-modify: read-write-plaintext-only; }
+.cm-editor .cm-content { margin: 0px; flex-grow: 2; flex-shrink: 0; display: block; white-space: pre; overflow-wrap: normal; box-sizing: border-box; min-height: 100%; padding: 4px 0px; outline: none; }
+.cm-editor .cm-lineWrapping { white-space: break-spaces; word-break: break-word; overflow-wrap: anywhere; flex-shrink: 1; }
+.cm-editor .cm-content { caret-color: black; }
+.cm-editor .cm-line { display: block; padding: 0px 2px 0px 6px; }
+.cm-editor .cm-wrapper-partial-top { border-top-width: 0px !important; padding-top: 0px !important; }
+.cm-editor .cm-layer > * { position: absolute; }
+.cm-editor .cm-layer { user-select: none; position: absolute; left: 0px; top: 0px; contain: size style; }
+.cm-editor .cm-selectionBackground { background: rgb(217, 217, 217); }
+.cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground { background: rgb(215, 212, 240); }
+.cm-editor .cm-cursorLayer { pointer-events: none; }
+.cm-editor.cm-focused > .cm-scroller > .cm-cursorLayer { animation: 1.2s steps(1) 0s infinite normal none running cm-blink; }
+@keyframes cm-blink { 
+  50% { opacity: 0; }
+}
+@keyframes cm-blink2 { 
+  50% { opacity: 0; }
+}
+.cm-editor .cm-cursor, .cm-editor .cm-dropCursor { border-left: 1.2px solid black; margin-left: -0.6px; pointer-events: none; }
+.cm-editor .cm-cursor { display: none; }
+.cm-editor .cm-selectionHandle { background-color: currentcolor; width: 1.5px; display: none; }
+.cm-editor .cm-selectionHandle-start::before, .cm-editor .cm-selectionHandle-end::before { content: ""; background-color: inherit; border-radius: 50%; width: 8px; height: 8px; position: absolute; left: -3.25px; }
+.cm-editor .cm-selectionHandle-start::before { top: -8px; }
+.cm-editor .cm-selectionHandle-end::before { bottom: -8px; }
+.cm-editor .cm-dropCursor { position: absolute; }
+.cm-editor.cm-focused > .cm-scroller > .cm-cursorLayer .cm-cursor { display: block; }
+.cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionHandle { display: block; }
+.cm-editor .cm-iso { unicode-bidi: isolate; }
+.cm-editor .cm-announced { position: fixed; top: -10000px; }
+@media print {
+  .cm-editor .cm-announced { display: none; }
+}
+.cm-editor .cm-activeLine { background-color: rgba(204, 238, 255, 0.267); }
+.cm-editor .cm-specialChar { color: red; }
+.cm-editor .cm-gutters { flex-shrink: 0; display: flex; height: 100%; box-sizing: border-box; z-index: 200; }
+.cm-editor .cm-gutters-before { inset-inline-start: 0px; }
+.cm-editor .cm-gutters-after { inset-inline-end: 0px; }
+.cm-editor .cm-gutters.cm-gutters-before { border-right-width: 1px; }
+.cm-editor .cm-gutters.cm-gutters-after { border-left-width: 1px; }
+.cm-editor .cm-gutters { background-color: rgb(245, 245, 245); color: rgb(108, 108, 108); border: 0px solid rgb(221, 221, 221); }
+.cm-editor .cm-gutter { flex-direction: column; flex-shrink: 0; box-sizing: border-box; min-height: 100%; overflow: hidden; display: flex !important; }
+.cm-editor .cm-gutterElement { box-sizing: border-box; }
+.cm-editor .cm-lineNumbers .cm-gutterElement { padding: 0px 3px 0px 5px; min-width: 20px; text-align: right; white-space: nowrap; }
+.cm-editor .cm-activeLineGutter { background-color: rgb(226, 242, 255); }
+.cm-editor .cm-panels { box-sizing: border-box; position: sticky; left: 0px; right: 0px; z-index: 300; }
+.cm-editor .cm-panels { background-color: rgb(245, 245, 245); color: black; }
+.cm-editor .cm-panels-top { top: 0px; }
+.cm-editor .cm-panels-bottom { bottom: 0px; }
+.cm-editor .cm-panels-top { border-bottom: 1px solid rgb(221, 221, 221); }
+.cm-editor .cm-panels-bottom { border-top: 1px solid rgb(221, 221, 221); }
+.cm-editor .cm-dialog label { font-size: 80%; }
+.cm-editor .cm-dialog { padding: 2px 19px 4px 6px; position: relative; }
+.cm-editor .cm-dialog-close { position: absolute; top: 3px; right: 4px; background-color: inherit; border-width: medium; border-style: none; border-color: currentcolor; border-image: none; font-style: inherit; font-variant: inherit; font-weight: inherit; font-stretch: inherit; line-height: inherit; font-family: inherit; font-optical-sizing: inherit; font-size-adjust: inherit; font-kerning: inherit; font-feature-settings: inherit; font-variation-settings: inherit; font-language-override: inherit; font-size: 14px; padding: 0px; }
+.cm-editor .cm-tab { display: inline-block; overflow: hidden; vertical-align: bottom; }
+.cm-editor .cm-widgetBuffer { vertical-align: baseline; height: 1em; width: 0px; display: inline; }
+.cm-editor .cm-placeholder { color: rgb(136, 136, 136); display: inline-block; vertical-align: top; user-select: none; }
+.cm-editor .cm-highlightSpace { background: radial-gradient(circle at 50% 55%, rgb(170, 170, 170) 20%, transparent 0px) min(50%, 0px) center / 0.4em auto no-repeat; }
+.cm-editor .cm-highlightTab { background-image: url("data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"20\"><path stroke=\"%23888\" stroke-width=\"1\" fill=\"none\" d=\"M1 10H196L190 5M190 15L196 10M197 4L197 16\"/></svg>"); background-size: auto 100%; background-position: right 90%; background-repeat: no-repeat; }
+.cm-editor .cm-trailingSpace { background-color: rgba(255, 51, 34, 0.333); }
+.cm-editor .cm-button { vertical-align: middle; color: inherit; font-size: 70%; padding: 0.2em 1em; border-radius: 1px; }
+.cm-editor .cm-button:active { background-image: linear-gradient(rgb(180, 180, 180), rgb(208, 211, 214)); }
+.cm-editor .cm-button { background-image: linear-gradient(rgb(239, 241, 245), rgb(217, 217, 223)); border: 1px solid rgb(136, 136, 136); }
+.cm-editor .cm-textfield { vertical-align: middle; color: inherit; font-size: 70%; border: 1px solid silver; padding: 0.2em 0.5em; }
+.cm-editor .cm-textfield { background-color: white; }
+.cm-editor .cm-line ::selection, .cm-editor .cm-line::selection { background-color: transparent !important; }
+.cm-editor .cm-line { caret-color: transparent !important; }
+.cm-editor .cm-content :focus::selection, .cm-editor .cm-content :focus ::selection { background-color: highlight !important; }
+.cm-editor .cm-content :focus { caret-color: initial !important; }
+.cm-editor .cm-content { caret-color: transparent !important; }
